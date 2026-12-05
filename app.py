@@ -7,12 +7,18 @@ import json
 import math
 import re
 import sqlite3
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from urllib.parse import urlparse
 
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 import streamlit as st
+from scouting_analysis import (
+    attribute_name, legacy_scale, select_attribute_values, position_codes,
+    primary_lane, position_group, POSITION_FILTERS, age_from_dob,
+    performance_records, season_summary, shared_dimensions,
+)
 
 
 ROOT = Path(__file__).resolve().parent
@@ -58,7 +64,7 @@ section[data-testid="stSidebar"] div[role="radiogroup"] p {{ font-weight:800; }}
 .tool-brand .ey {{ font-size:.72rem; letter-spacing:.16em; color:{GOLD_2}; font-weight:900; text-transform:uppercase; }}
 .tool-brand .name {{ font-size:1.42rem; line-height:1.05; font-weight:950; color:white; margin-top:.28rem; }}
 .tool-brand .sub {{ font-size:.76rem; color:#CBD5E1; margin-top:.4rem; }}
-.st-key-app_top_nav {{ border-bottom:1px solid {BORDER}; padding:.35rem .2rem .2rem; margin-bottom:.85rem; background:rgba(255,255,255,.96); }}
+.st-key-app_top_nav {{ position:sticky;top:0;z-index:100;border-bottom:1px solid {BORDER}; padding:.35rem .2rem .2rem; margin-bottom:.85rem; background:rgba(255,255,255,.98); }}
 .st-key-app_top_nav [data-testid="stHorizontalBlock"] {{ align-items:center; }}
 .app-brand {{ display:flex;align-items:center;gap:10px;font-size:1rem;font-weight:950;color:{NAVY};white-space:nowrap; }}
 .st-key-app_top_nav .stButton>button {{ border:0 !important;border-radius:0 !important;background:transparent !important;min-height:2.45rem;font-size:.8rem !important;padding:.2rem .3rem !important; }}
@@ -170,6 +176,12 @@ section[data-testid="stSidebar"] [data-baseweb="select"] svg {{ fill:{NAVY} !imp
 @media(max-width:900px) {{ .page-title{{font-size:1.75rem}} .player-name{{font-size:1.35rem}} .photo-wrap.hero{{width:88px;flex-basis:88px}} }}
 @media(max-width:900px) {{ .profile-sidebar{{position:static}} .profile-photo{{max-width:150px}} }}
 @media(max-width:700px) {{ .profile-hero-row{{align-items:flex-start;gap:14px}} .profile-photo-wide{{width:88px;height:104px;flex-basis:88px}} .profile-player-name{{font-size:1.2rem}} }}
+@media(max-width:700px) {{
+ .st-key-app_top_nav [data-testid="stHorizontalBlock"]{{flex-wrap:nowrap !important;overflow-x:auto;gap:.3rem !important;}}
+ .st-key-app_top_nav [data-testid="stColumn"]{{min-width:max-content !important;flex:0 0 auto !important;width:auto !important;}}
+ .st-key-app_top_nav [data-testid="stColumn"]:has(.app-brand){{display:none !important;}}
+ .st-key-app_top_nav .stButton>button{{font-size:.72rem !important;white-space:nowrap;}}
+}}
 </style>
 """,
     unsafe_allow_html=True,
@@ -180,9 +192,40 @@ def db() -> sqlite3.Connection:
     return sqlite3.connect(DB_PATH, check_same_thread=False)
 
 
-def sql(query: str, params: tuple = ()) -> pd.DataFrame:
+def database_revision() -> tuple:
+    files = [DB_PATH, Path(str(DB_PATH) + '-wal')]
+    return tuple((p.stat().st_mtime_ns,p.stat().st_size) if p.is_file() else (0,0) for p in files)
+
+
+@st.cache_data(show_spinner=False, max_entries=512)
+def cached_sql(query: str, params: tuple, revision: tuple) -> pd.DataFrame:
     with db() as con:
         return pd.read_sql_query(query, con, params=params)
+
+
+def sql(query: str, params: tuple = ()) -> pd.DataFrame:
+    return cached_sql(query,params,database_revision())
+
+
+@st.cache_resource(show_spinner=False,max_entries=2)
+def attribute_catalog(revision: tuple) -> pd.DataFrame:
+    legacy = sql('''SELECT a.canonical_id,a.attr_group,a.attribute,a.score,a.source FROM attributes a
+                    JOIN visible_players p ON p.canonical_id=a.canonical_id
+                    WHERE NOT EXISTS (SELECT 1 FROM excluded_attribute_sources e
+                                      WHERE e.canonical_id=a.canonical_id AND e.source=a.source)''')
+    legacy['profile_key'] = 'legacy|' + legacy.source.fillna('')
+    legacy['scale_max'] = legacy.source.map(legacy_scale)
+    legacy['source_website'] = legacy.source
+    legacy['source_url'] = legacy.source.str.extract(r'(https://\S+)',expand=False)
+    legacy['fm_edition'] = legacy.source.str.extract(r'FM\s*(\d{2,3})',expand=False)
+    legacy['source_profile_name'] = None
+    legacy['link_confidence'] = 'LEGACY_DATABASE'
+    legacy['identity_flag'] = 'NO'
+    legacy['values_basis'] = 'Original imported score'
+    legacy['is_workbook'] = 0
+    workbook = sql('SELECT a.* FROM scouting_workbook_attributes a JOIN visible_players p ON p.canonical_id=a.canonical_id')
+    workbook['is_workbook'] = 1
+    return select_attribute_values(pd.concat([legacy,workbook],ignore_index=True))
 
 
 def load_metadata() -> dict[str, str]:
@@ -193,12 +236,14 @@ def load_metadata() -> dict[str, str]:
 
 
 def load_players() -> pd.DataFrame:
-    return sql(
+    frame = sql(
         """
         SELECT p.*,
                COALESCE((
                    SELECT a.local_path FROM player_photo_assets a
                    WHERE a.canonical_id=p.canonical_id AND a.status='cached'
+                     AND NOT EXISTS(SELECT 1 FROM excluded_photo_sources e
+                                    WHERE e.canonical_id=a.canonical_id AND e.image_url=a.source_url)
                ), '') AS cached_photo_path,
                COALESCE((
                    SELECT s.image_url FROM player_photo_sources s
@@ -212,13 +257,38 @@ def load_players() -> pd.DataFrame:
                        ORDER BY s.recorded_utc DESC
                    )
                ), '') AS photo_candidate_urls,
-               CASE WHEN COALESCE(p.has_attributes,0)=1 OR EXISTS (
-                   SELECT 1 FROM scouting_workbook_radar_axes r
-                   WHERE r.canonical_id=p.canonical_id AND r.score IS NOT NULL
-               ) THEN 1 ELSE 0 END AS has_scouting_data
-        FROM players p ORDER BY p.club, p.player_name
+               COALESCE(p.has_attributes,0) AS has_scouting_data,
+               CASE WHEN EXISTS (
+                   SELECT 1 FROM performances pf WHERE pf.canonical_id=p.canonical_id
+                   AND (COALESCE(pf.appearances,0)>0 OR COALESCE(pf.minutes,0)>0)
+               ) THEN 1 ELSE 0 END AS has_match_data
+        FROM visible_players p ORDER BY p.club, p.player_name
         """
     )
+    return display_player_details(frame)
+
+
+def display_player_details(frame: pd.DataFrame) -> pd.DataFrame:
+    frame=frame.copy()
+    exact=frame.dob.map(age_from_dob)
+    frame['age']=exact.where(exact.notna(),frame.age)
+    alias_rows=sql("SELECT name FROM sqlite_master WHERE name='player_aliases'")
+    if not alias_rows.empty:
+        aliases=sql("SELECT canonical_id,GROUP_CONCAT(alias, ' / ') AS name_aliases FROM player_aliases GROUP BY canonical_id")
+        frame=frame.merge(aliases,on='canonical_id',how='left')
+    else:frame['name_aliases']=''
+    frame['name_aliases']=frame.name_aliases.fillna('')
+    if 'player_name' in frame and 'club' in frame:
+        frame['same_name_records']=frame.groupby(['player_name','club']).canonical_id.transform('size')
+    return frame
+
+
+def player_display_label(row:pd.Series) -> str:
+    alias=safe(row.get('name_aliases'),'')
+    name=safe(row.player_name,'Player')
+    if alias and alias.casefold()!=name.casefold():name+=f' ({alias})'
+    context=f" · {safe(row.position,'Position unavailable')}" if row.get('same_name_records',1)>1 else ''
+    return f'{name} · {row.club}{context}'
 
 
 def load_clubs() -> pd.DataFrame:
@@ -230,34 +300,54 @@ def load_clubs() -> pd.DataFrame:
             CASE WHEN COALESCE(TRIM(c.tm_club_id), '') <> '' THEN
                 'https://tmssl.akamaized.net/images/wappen/head/' || TRIM(c.tm_club_id) || '.png'
                 ELSE '' END AS academy_logo_fallback,
-            COALESCE(MAX(CASE WHEN t.squad_level='U18' THEN t.player_count END), 0) AS u18_count,
-            COALESCE(MAX(CASE WHEN t.squad_level='U21' THEN t.player_count END), 0) AS u21_count,
+            COUNT(DISTINCT CASE WHEN m.squad_level='U18' THEN p.canonical_id END) AS u18_count,
+            COUNT(DISTINCT CASE WHEN m.squad_level='U19' THEN p.canonical_id END) AS u19_count,
+            COUNT(DISTINCT CASE WHEN m.squad_level='U21' THEN p.canonical_id END) AS u21_count,
+            COUNT(DISTINCT CASE WHEN m.squad_level='Academy' THEN p.canonical_id END) AS academy_squad_count,
             COALESCE(MAX(CASE WHEN t.squad_level='U18' THEN t.roster_status END), 'Not sourced') AS u18_roster_status,
+            COALESCE(MAX(CASE WHEN t.squad_level='U19' THEN t.roster_status END), 'Not sourced') AS u19_roster_status,
             COALESCE(MAX(CASE WHEN t.squad_level='U21' THEN t.roster_status END), 'Not sourced') AS u21_roster_status,
+            COALESCE(MAX(CASE WHEN t.squad_level='Academy' THEN t.roster_status END), 'Not sourced') AS academy_roster_status,
             COUNT(DISTINCT CASE WHEN t.roster_status='Sourced' THEN t.squad_level END) AS sourced_team_count,
-            COUNT(DISTINCT m.canonical_id) AS player_count,
-            COUNT(DISTINCT CASE WHEN COALESCE(p.has_attributes, 0)=1 OR EXISTS (
-                SELECT 1 FROM scouting_workbook_radar_axes r
-                WHERE r.canonical_id=p.canonical_id AND r.score IS NOT NULL
-            ) THEN m.canonical_id END) AS attribute_profiles,
+            COUNT(DISTINCT p.canonical_id) AS player_count,
+            COUNT(DISTINCT CASE WHEN COALESCE(p.has_attributes, 0)=1 THEN m.canonical_id END) AS attribute_profiles,
             COUNT(DISTINCT NULLIF(p.nationality, '')) AS nationalities
         FROM clubs c
         LEFT JOIN academy_teams t ON t.club=c.club
         LEFT JOIN academy_memberships m ON m.club=c.club
-        LEFT JOIN players p ON p.canonical_id=m.canonical_id
+        LEFT JOIN visible_players p ON p.canonical_id=m.canonical_id
         GROUP BY c.club
         ORDER BY c.academy_category, c.club
         """
     )
 
 
+def available_squad_levels(club: str) -> list[str]:
+    """Offer only squad labels with player records actually linked to the club."""
+    category = sql("SELECT academy_category FROM clubs WHERE club=?", (club,))
+    rows = sql("""SELECT DISTINCT m.squad_level FROM academy_memberships m
+                  JOIN visible_players p ON p.canonical_id=m.canonical_id
+                  WHERE m.club=? AND TRIM(COALESCE(m.squad_level,''))<>''
+                  ORDER BY CASE m.squad_level WHEN 'U18' THEN 1 WHEN 'U19' THEN 2
+                           WHEN 'U21' THEN 3 WHEN 'Academy' THEN 4 ELSE 5 END,m.squad_level""", (club,))
+    levels=[str(x).strip() for x in rows.squad_level.tolist() if str(x).strip()]
+    if levels and not category.empty and safe(category.iloc[0].academy_category, '') == 'Category 4':
+        return ['All academy players',*levels]
+    return levels
+
+
 def load_team_players(club: str, squad_level: str) -> pd.DataFrame:
-    return sql(
-        """
-        SELECT p.*, m.squad_level AS academy_squad,
+    all_players = squad_level == 'All academy players'
+    membership_clause = "m.club=?" if all_players else "m.club=? AND m.squad_level=?"
+    parameters: tuple[str, ...] = (club,) if all_players else (club, squad_level)
+    frame = sql(
+        f"""
+        SELECT p.*, GROUP_CONCAT(DISTINCT m.squad_level) AS academy_squad,
                COALESCE((
                    SELECT a.local_path FROM player_photo_assets a
                    WHERE a.canonical_id=p.canonical_id AND a.status='cached'
+                     AND NOT EXISTS(SELECT 1 FROM excluded_photo_sources e
+                                    WHERE e.canonical_id=a.canonical_id AND e.image_url=a.source_url)
                ), '') AS cached_photo_path,
                COALESCE((
                    SELECT s.image_url FROM player_photo_sources s
@@ -271,23 +361,37 @@ def load_team_players(club: str, squad_level: str) -> pd.DataFrame:
                        ORDER BY s.recorded_utc DESC
                    )
                ), '') AS photo_candidate_urls,
-               CASE WHEN COALESCE(p.has_attributes,0)=1 OR EXISTS (
-                   SELECT 1 FROM scouting_workbook_radar_axes r
-                   WHERE r.canonical_id=p.canonical_id AND r.score IS NOT NULL
-               ) THEN 1 ELSE 0 END AS has_scouting_data
-        FROM players p
+               COALESCE(p.has_attributes,0) AS has_scouting_data
+        FROM visible_players p
         JOIN academy_memberships m ON m.canonical_id=p.canonical_id
-        WHERE m.club=? AND m.squad_level=?
+        WHERE {membership_clause}
+        GROUP BY p.canonical_id
         ORDER BY p.player_name
         """,
-        (club, squad_level),
+        parameters,
     )
+    return display_player_details(frame)
 
 
 def load_attributes(canonical_id: str, profile_key: str | None = None) -> pd.DataFrame:
+    if profile_key is None or profile_key == 'combined':
+        frame = attribute_catalog(database_revision())
+        return frame[frame.canonical_id==canonical_id].copy()
     profile_key = profile_key or best_attribute_profile_key(canonical_id)
     if not profile_key:
-        return pd.DataFrame()
+        staged = sql(
+            """SELECT attribute_group AS attr_group, attribute_name AS attribute,
+                      CAST(value AS REAL) AS score, 'Category 3 staged source' AS source_website,
+                      game_version AS fm_edition, NULL AS source_profile_name, source_url,
+                      verified_identity_status AS link_confidence, 'YES' AS identity_flag,
+                      'Staged source attribute' AS values_basis, CAST(scale_max AS REAL) AS scale_max,
+                      'category3_v51|' || game_source || '|' || game_version AS profile_key,
+                      CAST(value AS REAL) * 100.0 / CAST(scale_max AS REAL) AS normalized_score
+               FROM category3_v51_game_attributes
+               WHERE canonical_id=? AND metric_kind='ABILITY_ATTRIBUTE'
+               ORDER BY attribute_group, attribute_name""", (canonical_id,)
+        )
+        return staged if not staged.empty else pd.DataFrame()
     if profile_key.startswith("handoff|"):
         return sql(
             """
@@ -390,8 +494,8 @@ def fm_edition_rank(value: object) -> float:
 
 
 def best_attribute_profile_key(canonical_id: str) -> str | None:
-    profiles = load_attribute_profiles(canonical_id)
-    return str(profiles.iloc[0].profile_key) if not profiles.empty else None
+    frame = attribute_catalog(database_revision())
+    return 'combined' if frame.canonical_id.eq(canonical_id).any() else None
 
 
 def attribute_profile_label(row: pd.Series) -> str:
@@ -479,16 +583,18 @@ def load_history(canonical_id: str, table: str) -> pd.DataFrame:
     allowed = {"performances", "transfers", "injuries", "market_values"}
     if table not in allowed:
         return pd.DataFrame()
-    return sql(f"SELECT * FROM {table} WHERE canonical_id=?", (canonical_id,)).drop(
-        columns=["canonical_id", "record_key"], errors="ignore"
-    )
+    base = sql(f"SELECT * FROM {table} WHERE canonical_id=?", (canonical_id,)).drop(columns=["canonical_id", "record_key"], errors="ignore")
+    if table != "performances":
+        return base
+    staged = sql('SELECT * FROM category3_v51_performance_facts WHERE canonical_id=?',(canonical_id,))
+    return performance_records(base,staged)
 
 
 def safe(value: object, fallback: str = "—") -> str:
-    if value is None or (isinstance(value, float) and math.isnan(value)):
+    if value is None or value is pd.NA or (isinstance(value, float) and math.isnan(value)):
         return fallback
     text = str(value).strip()
-    return fallback if text.lower() in {"", "nan", "none", "null"} else text
+    return fallback if text.lower() in {"", "nan", "none", "null", "<na>", "nat"} else text
 
 
 def number_int(value: object) -> int:
@@ -504,7 +610,10 @@ def transfermarkt_profile_url(player: pd.Series) -> str:
     url = safe(player.get("profile_url"), "")
     parsed = urlparse(url)
     trusted_hosts = {"transfermarkt.com", "www.transfermarkt.com", "transfermarkt.co.uk", "www.transfermarkt.co.uk"}
-    return url if parsed.scheme == "https" and parsed.hostname in trusted_hosts and "/profil/spieler/" in parsed.path else ""
+    if parsed.scheme == 'https' and parsed.hostname in trusted_hosts and '/profil/spieler/' in parsed.path:
+        return url
+    tm_id=safe(player.get('tm_id'),'')
+    return f'https://www.transfermarkt.com/-/profil/spieler/{tm_id}' if tm_id.isdigit() else ''
 
 
 @st.cache_data(show_spinner=False)
@@ -522,36 +631,47 @@ def initials(name: object) -> str:
 
 
 def photo_html(row: pd.Series, style_class: str = "") -> str:
+    player_id = safe(row.get('canonical_id'), '')
+    excluded_urls = excluded_player_photo_urls(database_revision()).get(player_id, set())
     def usable_photo(value: object) -> str:
         candidate = safe(value, "")
         normalized = candidate.casefold()
+        if not (normalized.startswith('https://') or normalized.startswith('http://')):
+            return ''
+        if candidate in excluded_urls:
+            return ''
         # These are site/social-preview graphics, not player portraits.  Keeping
         # them out of the UI is preferable to presenting a stadium or publisher
         # logo as a player's image.
         rejected_markers = (
             "default.jpg", "fallback.png", "placeholder", "/wappen/", "/club/",
-            "livesport.com/res/_scoreboard", "scoreboard.png", "og/scoreboard",
+            "livesport.com/res/_scoreboard", "scoreboard.png", "og/scoreboard", 'default-male',
         )
-        return "" if any(marker in normalized for marker in rejected_markers) else candidate
+        if any(marker in normalized for marker in rejected_markers):return ''
+        rejected = rejected_photo_urls(database_revision())
+        return '' if candidate in rejected else candidate
 
-    local_path = safe(row.get("cached_photo_path"), "")
+    conflicting = player_id in ambiguous_cached_photo_ids(database_revision())
+    local_path = '' if conflicting else safe(row.get("cached_photo_path"), "")
     url = ""
     if local_path:
         photo_path = Path(local_path)
         if not photo_path.is_file():
-            photo_path = ROOT / "data" / "player_photos" / photo_path.name
+            photo_path = ROOT / "data" / "player_photos" / PureWindowsPath(local_path).name
         if photo_path.is_file():
             url = local_photo_data(str(photo_path), photo_path.stat().st_mtime_ns)
-    if not url:
+    if not url and not conflicting:
         url = usable_photo(row.get("image_url"))
     candidates = [usable_photo(value) for value in safe(row.get("photo_candidate_urls"), "").splitlines()]
     verified = usable_photo(row.get("verified_photo_url"))
     if verified:
         candidates.insert(0, verified)
+    if not url:
+        url=next((candidate for candidate in candidates if candidate),'')
     fallbacks = list(dict.fromkeys(candidate for candidate in candidates if candidate and candidate != url))
     fallback_attr = f" data-fallbacks='{html.escape(json.dumps(fallbacks), quote=True)}'" if fallbacks else ""
     image = (
-        f"<img src='{html.escape(url, quote=True)}'{fallback_attr} loading='lazy' "
+        f"<img src='{html.escape(url, quote=True)}'{fallback_attr} loading='lazy' referrerpolicy='no-referrer' alt='{esc(row.get('player_name'))}' "
         "onerror=\"const q=JSON.parse(this.dataset.fallbacks||'[]');const n=q.shift();this.dataset.fallbacks=JSON.stringify(q);if(n){this.src=n;}else{this.style.display='none';}\">"
         if url
         else ""
@@ -560,6 +680,30 @@ def photo_html(row: pd.Series, style_class: str = "") -> str:
         f"<div class='photo-wrap {style_class}'><div class='photo-initial'>"
         f"{initials(row.get('player_name'))}</div>{image}</div>"
     )
+
+
+@st.cache_data(show_spinner=False)
+def excluded_player_photo_urls(revision: tuple) -> dict[str, set[str]]:
+    rows=sql('SELECT canonical_id,image_url FROM excluded_photo_sources')
+    return {str(cid):set(group.image_url) for cid,group in rows.groupby('canonical_id')}
+
+
+@st.cache_data(show_spinner=False)
+def ambiguous_cached_photo_ids(revision: tuple) -> set[str]:
+    """A portrait cached for different named people cannot identify both."""
+    rows = sql('''SELECT DISTINCT a.canonical_id FROM player_photo_assets a
+                  JOIN (SELECT a2.sha256 FROM player_photo_assets a2
+                        JOIN players p2 ON p2.canonical_id=a2.canonical_id
+                        WHERE a2.status='cached' AND TRIM(COALESCE(a2.sha256,''))<>''
+                        GROUP BY a2.sha256 HAVING COUNT(DISTINCT p2.player_name)>1) bad
+                    ON bad.sha256=a.sha256 WHERE a.status='cached' ''')
+    return set(rows.canonical_id)
+
+
+@st.cache_data(show_spinner=False)
+def rejected_photo_urls(revision: tuple) -> set[str]:
+    exists=sql("SELECT name FROM sqlite_master WHERE name='photo_review_rejections'")
+    return set(sql('SELECT image_url FROM photo_review_rejections').image_url) if not exists.empty else set()
 
 
 def logo_html(
@@ -714,36 +858,7 @@ ROLE_CRITERIA = load_role_criteria()
 
 def role_position_codes(position: object) -> tuple[set[str], str]:
     """Return the listed position lanes and whether the source label is broad."""
-    value = safe(position, "").casefold()
-    if not value:
-        return set(), "unknown"
-    if "goalkeeper" in value or "keeper" in value or value.strip() == "gk":
-        return {"GK"}, "specific"
-    if "centre-forward" in value or "center-forward" in value:
-        return {"ST"}, "specific"
-    if "second striker" in value:
-        return {"ST", "AM(C)"}, "specific"
-    if "left winger" in value or "right winger" in value:
-        return {"AM(L/R)"}, "specific"
-    if "attacking midfield" in value:
-        return {"AM(C)"}, "specific"
-    if "central midfield" in value:
-        return {"M(C)"}, "specific"
-    if "defensive midfield" in value:
-        return {"DM"}, "specific"
-    if "left midfield" in value or "right midfield" in value:
-        return {"M(L/R)"}, "specific"
-    if "centre-back" in value or "center-back" in value:
-        return {"D(C)"}, "specific"
-    if "left-back" in value or "right-back" in value:
-        return {"D(L/R)", "WB(L/R)"}, "specific"
-    if value.strip() == "attack":
-        return {"ST", "AM(L/R)"}, "broad"
-    if value.strip() in {"midfield", "central midfield"}:
-        return {"AM(C)", "M(C)", "M(L/R)", "DM"}, "broad"
-    if value.strip() == "defender":
-        return {"D(C)", "D(L/R)", "WB(L/R)"}, "broad"
-    return set(), "unknown"
+    return position_codes(position)
 
 
 @st.cache_data(show_spinner=False)
@@ -751,7 +866,7 @@ def role_fit_estimates(canonical_id: str, profile_key: str | None = None) -> pd.
     """Estimate key-attribute match; missing attributes are omitted, never zeroed."""
     if not ROLE_CRITERIA:
         return pd.DataFrame()
-    player = sql("SELECT position FROM players WHERE canonical_id=?", (canonical_id,))
+    player = sql("SELECT position FROM visible_players WHERE canonical_id=?", (canonical_id,))
     if player.empty:
         return pd.DataFrame()
     allowed_positions, position_basis = role_position_codes(player.iloc[0].position)
@@ -864,23 +979,27 @@ def render_role_fit(canonical_id: str, profile_key: str | None = None, detailed:
     st.caption("Each dimension summarizes available indicators relevant to that role. Missing values are omitted; role fit is a profile comparison aid, not a performance grade.")
 
 
-@st.cache_data(show_spinner="Finding players with this role profile…")
 def cached_role_fit_index(canonical_ids: tuple[str, ...]) -> pd.DataFrame:
+    return role_fit_index(canonical_ids,database_revision())
+
+
+@st.cache_data(show_spinner='Finding players with this role profile…')
+def role_fit_index(canonical_ids: tuple[str, ...],revision:tuple) -> pd.DataFrame:
     records: list[dict[str, object]] = []
     for canonical_id in canonical_ids:
         fits = role_fit_estimates(canonical_id)
         if fits.empty:
             continue
         for _, row in fits.iterrows():
-            records.append({"canonical_id": canonical_id, "phase": row.phase, "role": row.role})
-    return pd.DataFrame(records, columns=["canonical_id", "phase", "role"])
+            records.append({"canonical_id": canonical_id, "phase": row.phase, "role": row.role, "score": row.score, "coverage":row.coverage})
+    return pd.DataFrame(records, columns=["canonical_id", "phase", "role", "score", "coverage"])
 
 OUTFIELD_AXIS_ORDER = list(OUTFIELD_RADAR_ATTRIBUTES)
 GOALKEEPER_AXIS_ORDER = list(GOALKEEPER_RADAR_ATTRIBUTES)
 
 
 def is_goalkeeper(canonical_id: str) -> bool:
-    position = sql("SELECT position FROM players WHERE canonical_id=?", (canonical_id,))
+    position = sql("SELECT position FROM visible_players WHERE canonical_id=?", (canonical_id,))
     if position.empty:
         return False
     value = safe(position.iloc[0].position, "").casefold()
@@ -972,6 +1091,10 @@ def canonical_radar_axis(axis: object) -> str:
 
 def radar_scores(canonical_id: str, profile_key: str | None = None) -> dict[str, float] | None:
     profile_key = profile_key or best_attribute_profile_key(canonical_id)
+    if not profile_key:
+        staged = sql("SELECT axis, score FROM category3_v51_game_radar WHERE canonical_id=? AND score IS NOT NULL", (canonical_id,))
+        if not staged.empty:
+            return {canonical_radar_axis(row.axis): float(row.score) for _, row in staged.iterrows()}
     attrs = attr_dict(canonical_id, profile_key)
     if is_goalkeeper(canonical_id):
         mapping = GOALKEEPER_RADAR_ATTRIBUTES
@@ -1005,6 +1128,10 @@ def radar_scores(canonical_id: str, profile_key: str | None = None) -> dict[str,
 def radar_axis_details(canonical_id: str, profile_key: str | None = None) -> dict[str, tuple[str, str]]:
     profile_key = profile_key or best_attribute_profile_key(canonical_id)
     details: dict[str, tuple[str, str]] = {}
+    if not profile_key:
+        staged = sql("SELECT axis, method, evidence_type FROM category3_v51_game_radar WHERE canonical_id=? AND score IS NOT NULL", (canonical_id,))
+        for _, row in staged.iterrows():
+            details[canonical_radar_axis(row.axis)] = (safe(row.method, "Staged source"), safe(row.evidence_type, ""))
     stored = load_workbook_radar(canonical_id, profile_key)
     if not is_goalkeeper(canonical_id) and not stored.empty:
         for _, row in stored.iterrows():
@@ -1123,6 +1250,30 @@ def radar_figure(canonical_id: str, profile_key: str | None = None) -> go.Figure
         ),
     )
     return figure
+
+
+def match_profile_figure(canonical_id: str) -> go.Figure | None:
+    """A factual match-record visual for players without technical attributes.
+
+    It deliberately shows only recorded participation/output, never infers a
+    technical trait from an absent scouting measurement.
+    """
+    records = load_history(canonical_id, "performances")
+    if records.empty:
+        return None
+    totals=season_summary(records).sort_values('season',ascending=False).iloc[0]
+    fig=make_subplots(rows=1,cols=3,subplot_titles=('Participation','Minutes','Attacking output'),horizontal_spacing=.10)
+    for col,fields in [(1,['appearances','starts']),(2,['minutes']),(3,['goals','assists'])]:
+        available=[(field.title(),totals[field]) for field in fields if pd.notna(totals[field])]
+        if available:
+            fig.add_trace(go.Bar(x=[x[0] for x in available],y=[x[1] for x in available],marker_color=BURGUNDY,
+                                 text=[f'{x[1]:g}' for x in available],textposition='outside',
+                                 hovertemplate='%{x}: %{y:g}<extra></extra>'),row=1,col=col)
+    if not fig.data:return None
+    fig.update_layout(height=300,title=dict(text=f"{totals.season} · {totals.scope}",font=dict(size=12,color=MUTED)),
+                      margin=dict(l=20,r=20,t=70,b=25),showlegend=False,paper_bgcolor='rgba(0,0,0,0)',plot_bgcolor='rgba(0,0,0,0)')
+    fig.update_yaxes(rangemode='tozero',gridcolor=BORDER)
+    return fig
 
 
 def overlay_radar(rows: list[pd.Series]) -> go.Figure | None:
@@ -1244,50 +1395,68 @@ POSITION_DNA = {
     },
 }
 
+POSITION_DNA['MID'] = POSITION_DNA['M(C)']
+POSITION_DNA['DEF'] = POSITION_DNA['D(C)']
+POSITION_DNA['FWD'] = POSITION_DNA['ST']
+POSITION_DNA['M(L/R)'] = POSITION_DNA['AM(L/R)']
 
 def player_lane(position: object) -> str:
-    codes, _ = role_position_codes(position)
-    priority = ("GK", "ST", "AM(L/R)", "AM(C)", "M(L/R)", "M(C)", "DM", "WB(L/R)", "D(L/R)", "D(C)")
-    return next((code for code in priority if code in codes), "")
+    return primary_lane(position)
 
 
-@st.cache_data(show_spinner=False)
 def peer_attribute_table() -> pd.DataFrame:
+    return cached_peer_attribute_table(database_revision())
+
+
+@st.cache_resource(show_spinner=False,max_entries=2)
+def cached_peer_attribute_table(revision: tuple) -> pd.DataFrame:
     """One normalized, de-duplicated attribute row per player/attribute."""
-    raw = sql("""
-        SELECT p.canonical_id, p.position, a.attribute, a.score, a.source
-        FROM players p JOIN attributes a ON a.canonical_id=p.canonical_id
-        WHERE a.attribute NOT LIKE 'Unlabeled slot %' AND a.score IS NOT NULL
-    """)
+    raw=attribute_catalog(revision)[['canonical_id','attribute','normalized_score']].merge(
+        display_player_details(sql('SELECT canonical_id,position,dob,age FROM visible_players')),on='canonical_id',how='inner')
     if raw.empty:
         return raw
-    raw["score"] = pd.to_numeric(raw.score, errors="coerce")
-    raw = raw.dropna(subset=["score"])
-    source_max = raw.groupby(["canonical_id", "source"], dropna=False)["score"].transform("max")
-    raw["normalized"] = raw.score.where(source_max >= 25, raw.score * 5.0).clip(0, 100)
+    raw['normalized']=raw.normalized_score
+    age=pd.to_numeric(raw.age,errors='coerce')
+    raw=raw[age.isna()|age.le(22)].copy()
     raw["lane"] = raw.position.map(player_lane)
-    return raw.groupby(["canonical_id", "lane", "attribute"], as_index=False)["normalized"].max()
+    return raw[['canonical_id','lane','attribute','normalized']]
 
 
-@st.cache_data(show_spinner=False)
 def peer_percentile_table() -> pd.DataFrame:
+    return cached_peer_percentile_table(database_revision())
+
+
+@st.cache_resource(show_spinner=False,max_entries=2)
+def cached_peer_percentile_table(revision: tuple) -> pd.DataFrame:
     data = peer_attribute_table().copy()
     if data.empty:
         return data
-    data["percentile"] = data.groupby(["lane", "attribute"])["normalized"].rank(pct=True, method="average") * 100
     data["peer_count"] = data.groupby(["lane", "attribute"])["canonical_id"].transform("count")
+    ranks=data.groupby(['lane','attribute']).normalized.rank(method='average')
+    data['percentile']=(ranks-.5)/data.peer_count*100.0
+    data=data[data.lane.ne('') & data.peer_count.ge(8)].copy()
     return data
 
 
 def player_percentile_attributes(canonical_id: str) -> dict[str, float]:
-    table = peer_percentile_table()
-    rows = table[table.canonical_id.astype(str) == str(canonical_id)] if not table.empty else table
-    return dict(zip(rows.attribute.astype(str), rows.percentile.astype(float))) if not rows.empty else {}
+    return percentile_lookup(database_revision()).get(str(canonical_id),{})
+
+
+@st.cache_resource(show_spinner=False,max_entries=2)
+def percentile_lookup(revision:tuple) -> dict:
+    table=peer_percentile_table()
+    return {str(cid):dict(zip(group.attribute,group.percentile.astype(float)))
+            for cid,group in table.groupby('canonical_id',sort=False)}
+
+
+@st.cache_resource(show_spinner=False,max_entries=2)
+def position_lookup(revision:tuple) -> dict:
+    frame=sql('SELECT canonical_id,position FROM visible_players')
+    return dict(zip(frame.canonical_id,frame.position))
 
 
 def position_metrics(canonical_id: str) -> tuple[str, dict[str, float], dict[str, tuple[int, int]]]:
-    player = sql("SELECT position FROM players WHERE canonical_id=?", (canonical_id,))
-    lane = player_lane(player.iloc[0].position) if not player.empty else ""
+    lane=player_lane(position_lookup(database_revision()).get(canonical_id))
     template = POSITION_DNA.get(lane, {})
     values = player_percentile_attributes(canonical_id)
     scores: dict[str, float] = {}
@@ -1304,24 +1473,23 @@ def position_metrics(canonical_id: str) -> tuple[str, dict[str, float], dict[str
 
 
 def role_fit_estimates(canonical_id: str, profile_key: str | None = None) -> pd.DataFrame:
-    """Role fit: 55% core + 25% critical floor + 20% support, all peer percentiles."""
-    player = sql("SELECT position FROM players WHERE canonical_id=?", (canonical_id,))
-    if player.empty:
-        return pd.DataFrame()
-    lane = player_lane(player.iloc[0].position)
+    """78% weighted geometric mean + 22% critical floor, within recorded family."""
+    position=position_lookup(database_revision()).get(canonical_id)
+    lane=player_lane(position)
     if not lane:
         return pd.DataFrame()
     values = player_percentile_attributes(canonical_id)
+    allowed,_=role_position_codes(position)
     records: list[dict[str, object]] = []
     for item in ROLE_CRITERIA:
         positions = item.get("position", [])
         positions = [positions] if isinstance(positions, str) else positions
-        if lane not in {str(position) for position in positions}:
+        if not allowed.intersection(str(position) for position in positions):
             continue
-        required = [str(name) for name in item["key_attributes"]]
+        required = [attribute_name(name) for name in item["key_attributes"]]
         observed = [values[name] for name in required if name in values]
         coverage = len(observed) / len(required) if required else 0.0
-        if len(observed) < 3:
+        if len(observed) < 3 or coverage < .5:
             continue
         core = [values[name] for name in required[:4] if name in values]
         support = [values[name] for name in required[4:] if name in values]
@@ -1347,7 +1515,7 @@ def radar_scores(canonical_id: str, profile_key: str | None = None) -> dict[str,
 
 def radar_axis_details(canonical_id: str, profile_key: str | None = None) -> dict[str, tuple[str, str]]:
     _, _, coverage = position_metrics(canonical_id)
-    return {axis: ("Peer percentile within positional lane", f"{known}/{total}") for axis, (known, total) in coverage.items()}
+    return {axis: ("Weighted index of positional attribute percentiles", f"{known}/{total}") for axis, (known, total) in coverage.items()}
 
 
 def radar_figure(canonical_id: str, profile_key: str | None = None) -> go.Figure | None:
@@ -1357,7 +1525,7 @@ def radar_figure(canonical_id: str, profile_key: str | None = None) -> go.Figure
     labels = list(scores)
     values = [scores[label] for label in labels]
     peer = [50] * len(labels)
-    hover = [f"<b>{esc(label)}</b><br>Peer percentile: {value:.0f}<br>Evidence: {coverage[label][0]}/{coverage[label][1]} measures" for label, value in scores.items()]
+    hover = [f"<b>{esc(label)}</b><br>Positional index: {value:.0f}<br>Evidence: {coverage[label][0]}/{coverage[label][1]} measures" for label, value in scores.items()]
     figure = go.Figure()
     figure.add_trace(go.Scatterpolar(r=peer + [peer[0]], theta=labels + [labels[0]], mode="lines",
         line=dict(color="rgba(108,117,125,.50)", width=1.5, dash="dot"), fill="toself",
@@ -1386,8 +1554,12 @@ def role_fit_matrix_figure(canonical_id: str) -> go.Figure | None:
     return fig
 
 
-@st.cache_data(show_spinner=False)
 def peer_capability_frame(lane: str) -> pd.DataFrame:
+    return cached_peer_capability_frame(lane,database_revision())
+
+
+@st.cache_data(show_spinner=False)
+def cached_peer_capability_frame(lane: str, revision: tuple) -> pd.DataFrame:
     """Capability composites for every peer, used to draw real peer bands."""
     table = peer_percentile_table()
     template = POSITION_DNA.get(lane, {})
@@ -1400,10 +1572,10 @@ def peer_capability_frame(lane: str) -> pd.DataFrame:
         if part.empty:
             continue
         part["weight"] = part.attribute.map({attribute: 2.0 if index < 2 else 1.0 for index, attribute in enumerate(attributes)}).fillna(1.0)
-        grouped = part.groupby("canonical_id", as_index=False).apply(
-            lambda group: pd.Series({"score": (group.percentile * group.weight).sum() / group.weight.sum(), "evidence": len(group)}),
-            include_groups=False,
-        ).reset_index()
+        part['weighted_score']=part.percentile*part.weight
+        grouped=part.groupby('canonical_id',as_index=False).agg(
+            numerator=('weighted_score','sum'),denominator=('weight','sum'),evidence=('attribute','count'))
+        grouped['score']=grouped.numerator/grouped.denominator
         grouped["metric"] = metric_name
         parts.append(grouped[["canonical_id", "metric", "score", "evidence"]])
     return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=["canonical_id", "metric", "score"])
@@ -1427,7 +1599,7 @@ def peer_distribution_figure(canonical_id: str) -> go.Figure | None:
             marker_color="rgba(104,119,131,.15)", hoverinfo="skip", showlegend=False, width=.52))
     fig.add_trace(go.Scatter(x=[scores[label] for label in labels], y=labels, mode="markers",
         marker=dict(size=13, color=BURGUNDY, line=dict(color="white", width=2)),
-        text=[f"<b>{esc(label)}</b><br>Player peer percentile: {scores[label]:.0f}" for label in labels],
+        text=[f"<b>{esc(label)}</b><br>Positional index: {scores[label]:.0f}" for label in labels],
         hovertemplate="%{text}<extra></extra>", showlegend=False))
     fig.update_layout(height=max(290, 53 * len(labels) + 55), margin=dict(l=8,r=20,t=15,b=32), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
         xaxis=dict(range=[0,100], showticklabels=False, title="Lower peer range                      Peer range                      Leading peer range", title_font=dict(size=10,color=MUTED), gridcolor="#DCE6F0", zeroline=False),
@@ -1456,8 +1628,8 @@ def profile_fingerprint_figure(canonical_id: str) -> go.Figure | None:
             fig.add_trace(go.Scatter(x=observed_x, y=observed_y, mode="lines", line=dict(color="rgba(91,120,115,.10)", width=1), hoverinfo="skip", showlegend=False))
     fig.add_trace(go.Scatter(x=x, y=[scores[label] for label in labels], mode="lines+markers", name="Selected player",
         line=dict(color=BURGUNDY, width=3.6), marker=dict(size=10, color=GOLD, line=dict(color="white", width=2)),
-        text=[f"<b>{esc(label)}</b><br>Player peer percentile: {scores[label]:.0f}" for label in labels], hovertemplate="%{text}<extra></extra>"))
-    fig.add_hline(y=50, line=dict(color="rgba(104,119,131,.55)", dash="dot", width=1.3), annotation_text="Peer midpoint", annotation_position="bottom right", annotation_font=dict(size=10,color=MUTED))
+        text=[f"<b>{esc(label)}</b><br>Positional index: {scores[label]:.0f}" for label in labels], hovertemplate="%{text}<extra></extra>"))
+    fig.add_hline(y=50, line=dict(color="rgba(104,119,131,.55)", dash="dot", width=1.3), annotation_text="50 reference", annotation_position="bottom right", annotation_font=dict(size=10,color=MUTED))
     fig.update_layout(height=480, margin=dict(l=12,r=12,t=20,b=64), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
         xaxis=dict(tickmode="array", tickvals=x, ticktext=labels, tickangle=-24, showgrid=False, zeroline=False, tickfont=dict(size=11,color=NAVY)),
         yaxis=dict(range=[0,100], showticklabels=False, gridcolor="#DCE6F0", zeroline=False), showlegend=False)
@@ -1485,7 +1657,7 @@ def role_landscape_figure(canonical_id: str) -> go.Figure | None:
         row_labels.append(f"{role.role} · {role.phase.replace(' ', ' ').lower()}")
     fig = go.Figure(go.Heatmap(z=z, x=columns, y=row_labels, zmin=0, zmax=100,
         colorscale=[[0, "#EEF0EC"], [.45, "#B6D1CA"], [.72, "#6F9993"], [1, BURGUNDY]],
-        showscale=False, hovertemplate="<b>%{y}</b><br>%{x}: %{z:.0f} peer percentile<extra></extra>", xgap=2, ygap=2))
+        showscale=False, hovertemplate="<b>%{y}</b><br>%{x}: %{z:.0f} requirement index<extra></extra>", xgap=2, ygap=2))
     fig.update_layout(height=300, margin=dict(l=8,r=8,t=12,b=74), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
         xaxis=dict(tickangle=-24, tickfont=dict(size=10,color=NAVY)), yaxis=dict(autorange="reversed", tickfont=dict(size=10,color=NAVY)))
     return fig
@@ -1510,6 +1682,8 @@ def peer_context_figure(canonical_id: str) -> go.Figure | None:
     if not axis_map:
         return None
     x_metrics, y_metrics, x_title, y_title = axis_map
+    if not any(name in scores for name in x_metrics) or not any(name in scores for name in y_metrics):
+        return None
     peers = peer_capability_frame(lane).pivot(index="canonical_id", columns="metric", values="score")
     needed = list(set(x_metrics + y_metrics))
     peers = peers.reindex(columns=needed)
@@ -1548,8 +1722,40 @@ def evidence_strip_figure(canonical_id: str) -> go.Figure | None:
     return fig
 
 
+def recorded_profile_figure(canonical_id: str) -> go.Figure | None:
+    attrs=attr_dict(canonical_id)
+    if not attrs:return None
+    if len(attrs)<=8:
+        scores=attrs
+    else:
+        mapping=GOALKEEPER_RADAR_ATTRIBUTES if is_goalkeeper(canonical_id) else OUTFIELD_RADAR_ATTRIBUTES
+        scores={axis:sum(attrs[n] for n in names if n in attrs)/sum(n in attrs for n in names)
+                for axis,names in mapping.items() if any(n in attrs for n in names)}
+    if not scores:return None
+    pairs=sorted(scores.items(),key=lambda pair:pair[1])
+    fig=go.Figure(go.Bar(x=[v for _,v in pairs],y=[n for n,_ in pairs],orientation='h',
+                         marker_color=BURGUNDY,hovertemplate='%{y}: %{x:.1f}/100<extra></extra>'))
+    fig.update_layout(height=max(240,min(440,len(pairs)*35+60)),margin=dict(l=10,r=20,t=15,b=35),
+                      xaxis=dict(range=[0,100],title='Recorded indicators · normalized scale',gridcolor=BORDER),
+                      yaxis=dict(tickfont=dict(color=NAVY)),paper_bgcolor='rgba(0,0,0,0)',plot_bgcolor='rgba(0,0,0,0)')
+    return fig
+
+
 def render_player_canvas(canonical_id: str) -> None:
     """Hybrid Film Room / Decision Board. Each visual can enter a deliberate focus state."""
+    _,supported,_=position_metrics(canonical_id)
+    if len(supported)<3:
+        chart=recorded_profile_figure(canonical_id)
+        if chart is not None:
+            st.markdown("<div class='profile-section-head'>Recorded technical profile</div>",unsafe_allow_html=True)
+            st.plotly_chart(chart,width='stretch',config={'displayModeBar':False},key=f'partial_profile_{canonical_id}')
+            st.caption('Available measurements only. Positional comparisons need a larger supporting sample.')
+        else:
+            st.markdown("<div class='profile-section-head'>Player record</div>",unsafe_allow_html=True)
+            match=match_profile_figure(canonical_id)
+            if match is not None:st.plotly_chart(match,width='stretch',config={'displayModeBar':False},key=f'partial_matches_{canonical_id}')
+            else:st.caption('Roster and identity details are available. Technical measurements and match records have not yet been sourced.')
+        return
     charts = {
         "Profile fingerprint": (profile_fingerprint_figure, "The player is highlighted against actual profiles from the same positional peer group."),
         "Role pathways": (role_landscape_figure, "Colour shows the player’s supported fit across the positional actions required by each tactical pathway."),
@@ -1618,7 +1824,7 @@ def render_player_canvas(canonical_id: str) -> None:
 
 def position_versatility_figure(canonical_id: str) -> go.Figure | None:
     """Plot alternative-lane fit from target-lane percentiles, never source-lane averages."""
-    current = sql("SELECT position FROM players WHERE canonical_id=?", (canonical_id,))
+    current = sql("SELECT position FROM visible_players WHERE canonical_id=?", (canonical_id,))
     if current.empty:
         return None
     current_lane = player_lane(current.iloc[0].position)
@@ -1649,14 +1855,16 @@ def position_versatility_figure(canonical_id: str) -> go.Figure | None:
         for name in names:
             cohort = raw[(raw.lane == lane) & (raw.attribute == name)].normalized
             if len(cohort) >= 8:
-                percentages.append(float((cohort <= own[name]).mean() * 100))
+                percentile=float(((cohort < own[name]).sum()+.5*(cohort==own[name]).sum())/len(cohort)*100)
+                percentages.append((name,percentile))
         if len(percentages) < 3:
             continue
         defend_names = {"Marking", "Tackling", "Positioning", "Anticipation", "Concentration", "Heading", "Jumping Reach", "Strength", "Bravery", "Work Rate"}
-        defend = [value for name, value in zip(names, percentages) if name in defend_names]
-        possession = [value for name, value in zip(names, percentages) if name not in defend_names]
-        records.append({"lane": lane, "defensive": sum(defend) / len(defend) if defend else sum(percentages) / len(percentages),
-                        "possession": sum(possession) / len(possession) if possession else sum(percentages) / len(percentages),
+        defend = [value for name, value in percentages if name in defend_names]
+        possession = [value for name, value in percentages if name not in defend_names]
+        if not defend or not possession:continue
+        records.append({"lane": lane, "defensive": sum(defend) / len(defend),
+                        "possession": sum(possession) / len(possession),
                         "coverage": len(percentages) / len({name for group in template.values() for name in group}),
                         "primary": lane == current_lane})
     if not records:
@@ -1671,7 +1879,7 @@ def position_versatility_figure(canonical_id: str) -> go.Figure | None:
     fig.update_layout(height=310, margin=dict(l=28,r=18,t=22,b=35), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
         xaxis=dict(range=[0,100], title="Defensive suitability", gridcolor="#DCE6F0", zeroline=False),
         yaxis=dict(range=[0,100], title="In-possession suitability", gridcolor="#DCE6F0", zeroline=False), showlegend=False,
-        annotations=[dict(x=82,y=93,text="Natural fit",showarrow=False,font=dict(color=MUTED,size=11)),dict(x=18,y=8,text="Low evidence",showarrow=False,font=dict(color=MUTED,size=11))])
+        annotations=[])
     return fig
 
 
@@ -1747,7 +1955,7 @@ def render_role_fit(canonical_id: str, profile_key: str | None = None, detailed:
             st.plotly_chart(evidence, width="stretch", config={"displayModeBar": False}, key=f"role_evidence_{'detail' if detailed else 'overview'}_{canonical_id}")
         else:
             st.markdown("<div class='profile-empty'>There is not enough recorded role evidence for this drill-down.</div>", unsafe_allow_html=True)
-    st.caption("The selected role is calculated from peer percentiles for its recorded requirements. Bronze points are core requirements; green points are supporting requirements. Missing data is excluded, not scored as weak.")
+    st.caption("Role suitability uses 78% weighted geometric mean and 22% lowest core requirement, from positional peer percentiles. Red points mark core requirements; green points mark supporting requirements. Coverage is shown separately; this is not an overall talent grade.")
 
 
 def attr_rows_html(frame: pd.DataFrame) -> str:
@@ -1788,6 +1996,7 @@ def set_nav(page: str, club: str | None = None, player: str | None = None) -> No
     st.session_state.pop("nav_pending", None)
     if club is not None:
         st.session_state.selected_club = club
+        st.session_state.club_profile_academy=club
     if player is not None:
         st.session_state.selected_player = player
 
@@ -1821,42 +2030,46 @@ if "selected_player" not in st.session_state:
         enriched_players.iloc[0].canonical_id if not enriched_players.empty else PLAYERS.iloc[0].canonical_id
     )
 
-position_options = sorted(PLAYERS.position.dropna().astype(str).str.strip().loc[lambda values: values.ne("")].unique().tolist())
+position_options = list(POSITION_FILTERS)
 
-with st.sidebar:
-    st.markdown("### Player filters")
-    selected_position = st.selectbox("Position", ["All positions", *position_options])
-    if selected_position == "All positions":
-        role_codes_for_filter = {str(code) for item in ROLE_CRITERIA for code in (item.get("position", []) if isinstance(item.get("position"), list) else [item.get("position")])}
-    else:
-        role_codes_for_filter, _ = role_position_codes(selected_position)
-    role_choice_map: dict[str, str] = {}
-    for item in ROLE_CRITERIA:
-        role_codes = item.get("position", [])
-        if isinstance(role_codes, str):
-            role_codes = [role_codes]
-        if not role_codes_for_filter.intersection(str(code) for code in role_codes):
-            continue
-        phase_label = str(item.get("phase", "")).replace("_", " ").title()
-        role_key = f"{item.get('phase')}|{item.get('role_name')}"
-        role_choice_map[f"{phase_label} · {item.get('role_name')}"] = role_key
-    role_choice = st.selectbox(
-        "Player type (optional)",
-        ["Any role", *role_choice_map],
-        key=f"global_player_type_{selected_position}",
-        disabled=(selected_position == "All positions"),
-        help="Choose a position first, then optionally narrow the list to a playing role.",
-    )
-    selected_role_filter = role_choice_map.get(role_choice, "") if selected_position != "All positions" else ""
-    if selected_position == "All positions":
-        st.caption("Choose a position to see its role types.")
-    st.markdown(
-        "<div style='height:.6rem'></div><div style='font-size:.7rem;color:#94A3B8;line-height:1.5'>"
-        "Explore U18 and U21 academy squads.<br>"
-        "Open a club or player for profiles and history.<br>"
-        "Roster scope: academy teams only.</div>",
-        unsafe_allow_html=True,
-    )
+def render_global_filters() -> tuple[str,str]:
+    with st.popover("Player filters", icon=":material/filter_alt:"):
+        st.markdown("### Player filters")
+        selected_position = st.selectbox("Position", ["All positions", *position_options], key="global_position_family")
+        if selected_position == "All positions":
+            role_codes_for_filter = {str(code) for item in ROLE_CRITERIA for code in (item.get("position", []) if isinstance(item.get("position"), list) else [item.get("position")])}
+        else:
+            role_codes_for_filter = POSITION_FILTERS[selected_position]
+        role_choice_map: dict[str, str] = {}
+        for item in ROLE_CRITERIA:
+            role_codes = item.get("position", [])
+            if isinstance(role_codes, str):
+                role_codes = [role_codes]
+            if not role_codes_for_filter.intersection(str(code) for code in role_codes):
+                continue
+            phase_label = str(item.get("phase", "")).replace("_", " ").title()
+            role_key = f"{item.get('phase')}|{item.get('role_name')}"
+            role_choice_map[f"{phase_label} · {item.get('role_name')}"] = role_key
+        role_choice = st.selectbox(
+            "Player type (optional)",
+            ["Any role", *role_choice_map],
+            key=f"global_player_type_{selected_position}",
+            disabled=(selected_position == "All positions"),
+            help="Choose a position first, then optionally narrow the list to a playing role.",
+        )
+        selected_role_filter = role_choice_map.get(role_choice, "") if selected_position != "All positions" else ""
+        if selected_position == "All positions":
+            st.caption("Choose a position to see its role types.")
+        st.markdown(
+            "<div style='height:.6rem'></div><div style='font-size:.7rem;color:#94A3B8;line-height:1.5'>"
+            "Explore U18 and U21 academy squads.<br>"
+            "Open a club or player for profiles and history.<br>"
+            "Roster scope: academy teams only.</div>",
+            unsafe_allow_html=True,
+        )
+
+    return selected_position,selected_role_filter
+
 
 
 def apply_player_filters(frame: pd.DataFrame) -> pd.DataFrame:
@@ -1864,7 +2077,7 @@ def apply_player_filters(frame: pd.DataFrame) -> pd.DataFrame:
         return frame.copy()
     mask = pd.Series(True, index=frame.index)
     if selected_position != "All positions":
-        mask &= frame.position.fillna("").astype(str).str.strip().eq(selected_position)
+        mask &= frame.position.map(lambda value: bool(role_position_codes(value)[0] & POSITION_FILTERS[selected_position]))
     filtered = frame.loc[mask].copy()
     if selected_role_filter and not filtered.empty:
         player_ids = tuple(sorted(filtered.canonical_id.astype(str).unique()))
@@ -1900,6 +2113,12 @@ with st.container(key="app_top_nav"):
         st.button("Compare Players", key="app_nav_compare", width="stretch",
                   type="primary" if page == "Compare Players" else "secondary",
                   on_click=set_nav, args=("Compare Players", None, None))
+
+
+selected_position="All positions"
+selected_role_filter=""
+if page != "Academy Directory":
+    selected_position,selected_role_filter=render_global_filters()
 
 
 if page == "Academy Directory":
@@ -2093,6 +2312,16 @@ if page == "Academy Directory":
                     only_u18 = st.checkbox("U18", value=True, key="directory_u18_v3")
                 with squad_filters[1]:
                     only_u21 = st.checkbox("U21", value=True, key="directory_u21_v3")
+                has_u19 = bool((directory.u19_count > 0).any())
+                only_u19 = False
+                if has_u19:
+                    with squad_filters[0]:
+                        only_u19 = st.checkbox("U19", value=True, key="directory_u19_v1")
+                has_academy = bool((directory.get("academy_squad_count", pd.Series(dtype=float)) > 0).any())
+                only_academy = False
+                if has_academy:
+                    with squad_filters[0]:
+                        only_academy = st.checkbox("Academy", value=True, key="directory_academy_v3")
 
                 shown = directory[directory.academy_category.isin(selected_categories)].copy()
                 if selected_region != "All regions":
@@ -2101,10 +2330,13 @@ if page == "Academy Directory":
                     query = search.strip()
                     mask = shown.club.str.contains(query, case=False, na=False, regex=False) | shown.region.str.contains(query, case=False, na=False, regex=False)
                     shown = shown[mask]
-                if only_u18 and not only_u21:
-                    shown = shown[shown.u18_count > 0]
-                elif only_u21 and not only_u18:
-                    shown = shown[shown.u21_count > 0]
+                if not (only_u18 and only_u21 and (not has_u19 or only_u19) and (not has_academy or only_academy)):
+                    selected_squads = pd.Series(False, index=shown.index)
+                    for selected, column in [(only_u18, 'u18_count'), (only_u19, 'u19_count'),
+                                             (only_u21, 'u21_count'), (only_academy, 'academy_squad_count')]:
+                        if selected:
+                            selected_squads |= shown[column] > 0
+                    shown = shown[selected_squads]
                 shown = shown.sort_values("club")
 
                 with st.container(key="directory_list"):
@@ -2221,7 +2453,7 @@ if page == "Academy Directory":
                 f"<div class='directory-overview'>Academy programme in {esc(meta.region)} with recorded youth-squad coverage shown from the current scouting database.</div>"
                 f"<div class='directory-fact-grid'>"
                 f"<div class='directory-fact'><i>⌂</i><span>Academy Category</span><b>{esc(meta.academy_category)}</b></div>"
-                f"<div class='directory-fact'><i>♙</i><span>Youth Squads</span><b>{'U18 & U21' if int(meta.u18_count)>0 and int(meta.u21_count)>0 else ('U18' if int(meta.u18_count)>0 else ('U21' if int(meta.u21_count)>0 else 'Not recorded'))}</b></div>"
+                f"<div class='directory-fact'><i>♙</i><span>Youth Squads</span><b>{' · '.join([label for label, value in [('U18', meta.u18_count), ('U19', meta.u19_count), ('U21', meta.u21_count), ('Academy', meta.academy_squad_count)] if int(value)>0]) or 'Not recorded'}</b></div>"
                 f"<div class='directory-fact'><i>⌖</i><span>Region</span><b>{esc(meta.region)}</b></div></div>",
                 unsafe_allow_html=True,
             )
@@ -2229,19 +2461,19 @@ if page == "Academy Directory":
             with squad_title:
                 st.markdown("<div class='directory-section-title'>Squad Context</div>", unsafe_allow_html=True)
             with squad_toggle:
-                squad = st.radio("Squad", ["U18", "U21"], horizontal=True, key="directory_detail_squad_v3", label_visibility="collapsed")
-            count = int(meta.u18_count if squad == "U18" else meta.u21_count)
-            status = safe(meta.u18_roster_status if squad == "U18" else meta.u21_roster_status, "Not recorded")
+                squad_options = available_squad_levels(chosen)
+                squad = st.radio("Squad", squad_options, horizontal=True, key=f"directory_detail_squad_v4_{chosen}", label_visibility="collapsed") if squad_options else None
+            if squad is None:
+                st.info("No named youth roster has been verified for this club yet. The academy remains listed; players will appear once a current roster is sourced.")
+                st.stop()
             members = load_team_players(chosen, squad)
+            status_map = {"U18": meta.u18_roster_status, "U19": meta.u19_roster_status, "U21": meta.u21_roster_status, "Academy": meta.academy_roster_status,'All academy players':'Combined recorded squads'}
+            count = len(members)
+            status = safe(status_map.get(squad, "Recorded roster"), "Recorded roster")
             groups = pd.Series(dtype="int64")
             if not members.empty:
                 def detail_group(value):
-                    value = safe(value, "").casefold()
-                    if "goalkeeper" in value or value == "gk": return "GK"
-                    if any(word in value for word in ("defender", "back")): return "DEF"
-                    if "midfield" in value: return "MID"
-                    if any(word in value for word in ("attack", "winger", "forward", "striker")): return "FWD"
-                    return "Unknown"
+                    return {'Goalkeepers':'GK','Defenders':'DEF','Midfielders':'MID','Forwards':'FWD'}.get(position_group(value),'Unknown')
                 groups = members.position.map(detail_group).value_counts()
             st.markdown(
                 f"<div class='directory-squad-card'><div><b>♙ &nbsp;{esc(squad)} Squad</b><br>"
@@ -2306,10 +2538,31 @@ elif page == "Club Profile":
         f"<div class='club-name'>{esc(club)}</div><div class='meta-line'>Explore the academy squads and their players</div></div></div>",
         unsafe_allow_html=True,
     )
-    squad_level = st.radio("Academy team", ["U18", "U21"], horizontal=True, key="club_squad_level")
+    squad_options = available_squad_levels(club)
+    unfilled_programmes = sql(
+        """SELECT squad_level, roster_status FROM academy_teams
+           WHERE club=? AND player_count=0 AND roster_status NOT IN ('Not sourced', '')
+           ORDER BY squad_level""", (club,)
+    )
+    if not squad_options:
+        st.info("No named youth roster has been verified for this club yet.")
+        for _, programme in unfilled_programmes.iterrows():
+            st.caption(f"{programme.squad_level}: {programme.roster_status}")
+            for _, source in load_roster_sources(club, programme.squad_level).iterrows():
+                if safe(source.source_url, "").startswith("https://"):
+                    st.link_button("Open club statement", source.source_url)
+        st.stop()
+    for _, programme in unfilled_programmes.iterrows():
+        st.caption(f"{programme.squad_level}: {programme.roster_status}")
+    if len(squad_options)==1:
+        squad_level = squad_options[0]
+    else:
+        squad_level = st.radio("Academy team", squad_options, horizontal=True, key=f"club_squad_level_{club}")
+    if 'All academy players' in squad_options:
+        st.caption('The combined list includes all recorded players once. Team tabs use recorded squad membership; a player may appear in more than one squad.')
     roster = load_team_players(club, squad_level)
     if roster.empty:
-        status = safe(meta[f"{squad_level.lower()}_roster_status"], "Not recorded")
+        status = safe(meta.get(f"{squad_level.lower()}_roster_status", "Not recorded"), "Not recorded")
         st.info(f"No {squad_level} roster is recorded for {club} in the current database.")
         st.caption(f"Roster status: {status}")
         sources = load_roster_sources(club, squad_level)
@@ -2333,12 +2586,7 @@ elif page == "Club Profile":
             st.markdown(metric(label, value, note), unsafe_allow_html=True)
 
     def squad_position_group(value):
-        value = safe(value, "").casefold()
-        if "goalkeeper" in value or value == "gk": return "Goalkeepers"
-        if any(token in value for token in ("defender", "back")): return "Defenders"
-        if "midfield" in value: return "Midfielders"
-        if any(token in value for token in ("attack", "winger", "forward", "striker")): return "Forwards"
-        return "Other players"
+        return position_group(value)
 
     roster_col, overview_col = st.columns([2.05, 1], gap="large")
     with roster_col:
@@ -2356,14 +2604,15 @@ elif page == "Club Profile":
         if nationality != "All":
             work = work[work.nationality == nationality]
         if query.strip():
-            work = work[work.player_name.str.contains(query.strip(), case=False, na=False)]
+            search_names=work.player_name+' '+work.name_aliases
+            work = work[search_names.str.contains(query.strip(), case=False, na=False, regex=False)]
         st.caption(f"Showing {len(work)} of {len(roster)} recorded players")
         if work.empty:
             st.info("No squad players match these filters.")
         if not work.empty:
             work = work.copy()
             work["squad_unit"] = work.position.map(squad_position_group)
-            for unit in ["Goalkeepers", "Defenders", "Midfielders", "Forwards", "Other players"]:
+            for unit in ["Goalkeepers", "Defenders", "Midfielders", "Forwards", "Position not recorded"]:
                 unit_players = work[work.squad_unit == unit].sort_values("player_name")
                 if unit_players.empty:
                     continue
@@ -2409,7 +2658,11 @@ elif page == "Club Profile":
         st.plotly_chart(fig, width="stretch", config={"displayModeBar":False}, key=f"squad_distribution_{club}_{squad_level}")
         st.caption("Position groups use the recorded main position; unrecorded positions remain separate.")
         with st.expander("Roster sources"):
-            sources = load_roster_sources(club, squad_level)
+            if squad_level == 'All academy players':
+                sources = sql("""SELECT source_url, source_title, published_date, coverage
+                                 FROM roster_sources WHERE club=? ORDER BY published_date DESC""", (club,))
+            else:
+                sources = load_roster_sources(club, squad_level)
             if sources.empty:
                 st.caption("No additional roster source is recorded for this squad.")
             for _, source in sources.iterrows():
@@ -2423,7 +2676,7 @@ elif page == "Player Profile":
     if ordered.empty:
         st.info("No players match the selected position and player-type filters. Reset a filter to see more players.")
         st.stop()
-    labels = {row.canonical_id: f"{row.player_name} · {row.club}" for _, row in ordered.iterrows()}
+    labels = {row.canonical_id: player_display_label(row) for _, row in ordered.iterrows()}
     player_ids = ordered.canonical_id.tolist()
     current_player = st.session_state.selected_player if st.session_state.selected_player in player_ids else player_ids[0]
     player_index = player_ids.index(current_player)
@@ -2434,6 +2687,19 @@ elif page == "Player Profile":
         format_func=lambda value: labels.get(value, value),
     )
     st.session_state.selected_player = canonical_id
+    if selected_role_filter:
+        phase,role=selected_role_filter.split('|',1)
+        role_pool=PLAYERS[PLAYERS.position.map(lambda value:bool(role_position_codes(value)[0]&POSITION_FILTERS[selected_position]))]
+        ranking=cached_role_fit_index(tuple(sorted(role_pool.canonical_id.astype(str).unique())))
+        ranking=ranking[(ranking.phase==phase.replace('_',' ').title())&(ranking.role==role)].sort_values('score',ascending=False)
+        with st.expander(f'Role shortlist · {len(ranking)} matching profiles'):
+            limit=st.select_slider('Shortlist size',options=[10,15,20],value=10,key='role_shortlist_limit')
+            st.caption('Highest calculated suitability for this role among the matching recorded profiles. Coverage is separate from player ability.')
+            names=PLAYERS.set_index('canonical_id')
+            for rank,(_,candidate) in enumerate(ranking.head(limit).iterrows(),1):
+                label=names.loc[candidate.canonical_id]
+                st.button(f'{rank}. {label.player_name} · {label.club} · {candidate.score:.0f}/100',
+                          key=f'shortlist_{candidate.canonical_id}',on_click=set_nav,args=('Player Profile',label.club,candidate.canonical_id))
     player = PLAYERS[PLAYERS.canonical_id == canonical_id].iloc[0]
     profile_key = best_attribute_profile_key(canonical_id)
     page_head("Player Profile", "A focused view of player identity, on-pitch profile, career and market history.")
@@ -2461,9 +2727,11 @@ elif page == "Player Profile":
         with identity_column:
             st.markdown(
                 f"<div class='profile-player-name'>{esc(player.player_name)}</div>"
-                f"<div class='profile-academy'>{esc(player.club)} · {esc(safe(player.academy_clubs, 'Academy squad'))}</div>",
+                f"<div class='profile-academy'>{esc(player.club)} · {esc(safe(player.active_squads, 'Academy squad'))}</div>",
                 unsafe_allow_html=True,
             )
+            if safe(player.get('name_aliases'),''):
+                st.caption(f"Also listed as {player.name_aliases}")
             chips = [("position", position if safe(player.position, "") else "Position not listed")]
             parsed_age = age_number(player.age)
             if parsed_age is not None:
@@ -2487,6 +2755,10 @@ elif page == "Player Profile":
             ]
             if visible_chips:
                 st.markdown(f"<div class='profile-chip-row'>{''.join(visible_chips)}</div>", unsafe_allow_html=True)
+            if 'historical' in safe(player.source_scope,'').casefold():
+                st.caption('This roster entry came from an earlier snapshot; check the club for its current squad.')
+            elif parsed_age is not None and parsed_age>22:
+                st.caption('Over-age roster record. Squad membership does not imply U18/U21 age eligibility.')
             header_roles = role_fit_estimates(canonical_id, profile_key)
             if not header_roles.empty:
                 role_tags = []
@@ -2507,104 +2779,134 @@ elif page == "Player Profile":
                 st.caption("Additional player details are not available yet.")
 
     with st.container():
-        tabs = st.tabs(["Overview", "Technical profile", "Career", "Market", "Availability"])
+        tabs = st.tabs(["Overview", "Technical profile", "Career", "Market", "Availability"], key=f"player_tabs_{canonical_id}", on_change="rerun")
         with tabs[0]:
-            render_player_canvas(canonical_id)
+            if tabs[0].open:
+                render_player_canvas(canonical_id)
         with tabs[1]:
-            with st.container(border=True):
-                st.markdown("<div class='profile-section-head'>Position DNA</div>", unsafe_allow_html=True)
-                radar = radar_figure(canonical_id, profile_key)
-                if radar:
-                    st.plotly_chart(radar, width="stretch", config={"displayModeBar": False}, key=f"detail_radar_{canonical_id}")
-                    st.caption("This is the player’s shape across the actions required by the recorded position. The centre line represents the academy peer midpoint.")
-                else:
-                    st.markdown("<div class='profile-empty'>No supported indicators are available for this player yet.</div>", unsafe_allow_html=True)
-            render_role_fit(canonical_id, profile_key, detailed=True)
-            versatility = position_versatility_figure(canonical_id)
-            if versatility:
+            if tabs[1].open:
                 with st.container(border=True):
-                    st.markdown("<div class='profile-section-head'>Position versatility</div>", unsafe_allow_html=True)
-                    st.plotly_chart(versatility, width="stretch", config={"displayModeBar": False}, key=f"versatility_detail_{canonical_id}")
+                    st.markdown("<div class='profile-section-head'>Position DNA</div>", unsafe_allow_html=True)
+                    radar = radar_figure(canonical_id, profile_key)
+                    if radar:
+                        st.plotly_chart(radar, width="stretch", config={"displayModeBar": False}, key=f"detail_radar_{canonical_id}")
+                        st.caption('Each axis is a weighted index of supporting attribute percentiles within the recorded position family. The reference line is 50. These model indicators describe tendencies, not observed match performance or a talent grade.')
+                    else:
+                        partial=recorded_profile_figure(canonical_id)
+                        if partial is not None:
+                            st.plotly_chart(partial,width='stretch',config={'displayModeBar':False},key=f'partial_technical_{canonical_id}')
+                            st.caption('Recorded indicators are shown directly; there are not enough positional comparisons for a radar.')
+                        else:st.caption('Technical measurements have not yet been sourced for this player.')
+                render_role_fit(canonical_id, profile_key, detailed=True)
+                versatility = position_versatility_figure(canonical_id)
+                if versatility:
+                    with st.container(border=True):
+                        st.markdown("<div class='profile-section-head'>Position versatility</div>", unsafe_allow_html=True)
+                        st.plotly_chart(versatility, width="stretch", config={"displayModeBar": False}, key=f"versatility_detail_{canonical_id}")
         with tabs[2]:
-            transfers = load_history(canonical_id, "transfers").sort_values("transfer_date", ascending=False, na_position="last")
-            performances = load_history(canonical_id, "performances")
-            st.markdown("<div class='profile-section-head'>Club journey</div>", unsafe_allow_html=True)
-            if transfers.empty:
-                st.markdown("<div class='profile-empty'>No club-movement events have been imported for this player yet.</div>", unsafe_allow_html=True)
-            else:
-                for _, move in transfers.iterrows():
-                    date = safe(move.transfer_date, safe(move.season, "Date not listed"))
-                    from_club = safe(move.from_club, "Club not listed")
-                    to_club = safe(move.to_club, "Club not listed")
-                    with st.container(border=True):
-                        st.markdown(f"**{esc(from_club)}**　→　**{esc(to_club)}**")
-                        st.caption(f"{date} · {safe(move.fee, 'Fee not listed')} · {safe(move.age_at_transfer, 'Age not listed')}")
-            st.markdown("<div class='profile-section-head' style='margin-top:1.2rem'>Season record</div>", unsafe_allow_html=True)
-            if performances.empty:
-                st.markdown("<div class='profile-empty'>No season record has been imported for this player yet. This is an import gap, not an indication of no appearances.</div>", unsafe_allow_html=True)
-                if tm_profile:
-                    st.link_button("Open complete season record", tm_profile, icon="↗")
-            else:
-                performances["minutes"] = pd.to_numeric(performances.minutes, errors="coerce").fillna(0)
-                season_data = performances.groupby("season", as_index=False).agg(minutes=("minutes", "sum"), appearances=("appearances", "sum"), goals=("goals", "sum"), assists=("assists", "sum"))
-                figure = go.Figure(go.Bar(x=season_data.season, y=season_data.minutes, marker_color=BURGUNDY, text=season_data.minutes, textposition="outside"))
-                figure.update_layout(height=300, margin=dict(l=10, r=10, t=20, b=15), yaxis=dict(gridcolor=BORDER, title="Minutes"), xaxis_title="Season", paper_bgcolor=SURFACE, plot_bgcolor=SURFACE)
-                st.plotly_chart(figure, width="stretch", config={"displayModeBar": False})
-                for _, season in season_data.sort_values("season", ascending=False).iterrows():
-                    with st.expander(f"{safe(season.season)} · {int(season.appearances)} apps · {int(season.goals)} goals · {int(season.assists)} assists"):
-                        season_rows = performances[performances.season == season.season]
-                        for _, record in season_rows.iterrows():
-                            st.caption(f"{safe(record.competition, 'Competition not listed')} · {safe(record.club, 'Club not listed')} · {number_int(record.minutes):,} minutes · {number_int(record.starts)} starts")
-        with tabs[3]:
-            st.markdown("<div class='profile-section-head'>Market value history</div>", unsafe_allow_html=True)
-            if dated_values.empty:
-                current_value = format_market_value(player.market_value)
-                if current_value != "No value recorded":
-                    st.markdown(metric("Current recorded value", current_value), unsafe_allow_html=True)
-                    st.caption("A current value is available; historical valuation checkpoints are not recorded.")
+            if tabs[2].open:
+                transfers = load_history(canonical_id, "transfers").sort_values("transfer_date", ascending=False, na_position="last")
+                performances = load_history(canonical_id, "performances")
+                st.markdown("<div class='profile-section-head'>Club journey</div>", unsafe_allow_html=True)
+                if transfers.empty:
+                    st.markdown("<div class='profile-empty'>No club-movement events have been imported for this player yet.</div>", unsafe_allow_html=True)
                 else:
-                    st.markdown("<div class='profile-empty'>No market value is recorded for this player.</div>", unsafe_allow_html=True)
-            else:
-                dated_chart = dated_values.dropna(subset=["date", "market_value_numeric"]).sort_values("date")
-                latest = dated_values.iloc[0]
-                peak = dated_values.loc[dated_values.market_value_numeric.idxmax()] if dated_values.market_value_numeric.notna().any() else None
-                summary1, summary2 = st.columns(2, gap="medium")
-                with summary1:
-                    st.markdown(metric("Latest value", format_market_value(latest.market_value, latest.market_value_numeric), f"{safe(latest.value_date)} · {safe(latest.club)}"), unsafe_allow_html=True)
-                with summary2:
-                    st.markdown(metric("Highest recorded", format_market_value(peak.market_value, peak.market_value_numeric) if peak is not None else "—", f"{safe(peak.value_date)} · {safe(peak.club)}" if peak is not None else "No numeric checkpoint"), unsafe_allow_html=True)
-                if not dated_chart.empty:
-                    dated_chart = dated_chart.copy()
-                    dated_chart["market_label"] = [format_market_value(row.market_value, row.market_value_numeric) for _, row in dated_chart.iterrows()]
-                    figure = go.Figure(go.Scatter(x=dated_chart.date, y=dated_chart.market_value_numeric, mode="lines+markers", line=dict(color=BURGUNDY, width=3), marker=dict(size=8, color=GOLD), text=dated_chart.market_label, hovertemplate="%{x|%d %b %Y}<br>%{text}<extra></extra>"))
-                    figure.update_layout(height=360, margin=dict(l=10, r=15, t=25, b=25), yaxis=dict(gridcolor=BORDER, tickprefix="€", title="Market value"), xaxis_title="", paper_bgcolor=SURFACE, plot_bgcolor=SURFACE)
+                    for _, move in transfers.iterrows():
+                        date = safe(move.transfer_date, safe(move.season, "Date not listed"))
+                        from_club = safe(move.from_club, "Club not listed")
+                        to_club = safe(move.to_club, "Club not listed")
+                        with st.container(border=True):
+                            st.markdown(f"**{esc(from_club)}**　→　**{esc(to_club)}**")
+                            st.caption(f"{date} · {safe(move.fee, 'Fee not listed')} · {safe(move.age_at_transfer, 'Age not listed')}")
+                st.markdown("<div class='profile-section-head' style='margin-top:1.2rem'>Season record</div>", unsafe_allow_html=True)
+                if performances.empty:
+                    st.markdown("<div class='profile-empty'>No season record has been imported for this player yet. This is an import gap, not an indication of no appearances.</div>", unsafe_allow_html=True)
+                    if tm_profile:
+                        st.link_button("Open complete season record", tm_profile, icon="↗")
+                else:
+                    for field in ("minutes", "appearances", "goals", "assists", "starts"):
+                        performances[field] = pd.to_numeric(performances[field], errors="coerce")
+                    match_profile = match_profile_figure(canonical_id)
+                    if match_profile:
+                        with st.container(border=True):
+                            st.markdown("<div class='profile-section-head'>Match profile</div>", unsafe_allow_html=True)
+                            st.plotly_chart(match_profile, width="stretch", config={"displayModeBar": False}, key=f"match_profile_{canonical_id}")
+                            st.caption("This visual uses only recorded appearances, starts, minutes, goals and assists. It is not a technical-scoring radar.")
+                    season_data = season_summary(performances)
+                    chart_field = "minutes" if season_data.minutes.notna().any() else "appearances"
+                    chart_title = "Minutes" if chart_field == "minutes" else "Appearances"
+                    chart_values = season_data[chart_field]
+                    figure = go.Figure(go.Bar(x=season_data.season, y=chart_values, marker_color=BURGUNDY,
+                                              text=chart_values, textposition="outside"))
+                    figure.update_layout(height=300, margin=dict(l=10, r=10, t=20, b=15),
+                                         yaxis=dict(gridcolor=BORDER, title=chart_title), xaxis_title="Season",
+                                         paper_bgcolor=SURFACE, plot_bgcolor=SURFACE)
                     st.plotly_chart(figure, width="stretch", config={"displayModeBar": False})
-                st.markdown("#### Valuation checkpoints")
-                for _, value in dated_values.iterrows():
-                    label = f"{safe(value.value_date, 'Date not listed')} · {format_market_value(value.market_value, value.market_value_numeric)}"
-                    with st.expander(label):
-                        cols = st.columns(3, gap="small")
-                        for col, name, detail in [(cols[0], "Club", safe(value.club)), (cols[1], "Age", safe(value.age_at_valuation)), (cols[2], "Numeric value", f"€{value.market_value_numeric:,.0f}" if pd.notna(value.market_value_numeric) else "Not recorded")]:
-                            with col:
-                                st.markdown(metric(name, detail), unsafe_allow_html=True)
+                    show_count = lambda value: str(int(value)) if pd.notna(value) else "—"
+                    for _, season in season_data.sort_values("season", ascending=False).iterrows():
+                        with st.expander(f"{safe(season.season)} · {show_count(season.appearances)} apps · {show_count(season.goals)} goals · {show_count(season.assists)} assists"):
+                            season_rows = performances[performances.season == season.season]
+                            st.caption(season.scope)
+                            for _, record in season_rows.iterrows():
+                                st.caption(f"{safe(record.competition, 'Competition not listed')} · {safe(record.club, 'Club not listed')} · {show_count(record.appearances)} apps · {show_count(record.minutes)} minutes · {show_count(record.goals)} goals · {show_count(record.assists)} assists · {record.record_scope}")
+                match_facts=sql('SELECT season,competition,metric,value,record_type,source_url FROM category3_v51_performance_facts WHERE canonical_id=?',(canonical_id,))
+                if not match_facts.empty:
+                    with st.expander('Additional published match evidence'):
+                        st.caption('These observations are retained separately and are not added to competition or season totals.')
+                        st.dataframe(match_facts.rename(columns={'record_type':'Context','source_url':'Source'}),hide_index=True,width='stretch')
+        with tabs[3]:
+            if tabs[3].open:
+                st.markdown("<div class='profile-section-head'>Market value history</div>", unsafe_allow_html=True)
+                if dated_values.empty:
+                    current_value = format_market_value(player.market_value)
+                    if current_value != "No value recorded":
+                        st.markdown(metric("Current recorded value", current_value), unsafe_allow_html=True)
+                        st.caption("A current value is available; historical valuation checkpoints are not recorded.")
+                    else:
+                        st.markdown("<div class='profile-empty'>No market value is recorded for this player.</div>", unsafe_allow_html=True)
+                else:
+                    dated_chart = dated_values.dropna(subset=["date", "market_value_numeric"]).sort_values("date")
+                    latest = dated_values.iloc[0]
+                    peak = dated_values.loc[dated_values.market_value_numeric.idxmax()] if dated_values.market_value_numeric.notna().any() else None
+                    summary1, summary2 = st.columns(2, gap="medium")
+                    with summary1:
+                        st.markdown(metric("Latest value", format_market_value(latest.market_value, latest.market_value_numeric), f"{safe(latest.value_date)} · {safe(latest.club)}"), unsafe_allow_html=True)
+                    with summary2:
+                        st.markdown(metric("Highest recorded", format_market_value(peak.market_value, peak.market_value_numeric) if peak is not None else "—", f"{safe(peak.value_date)} · {safe(peak.club)}" if peak is not None else "No numeric checkpoint"), unsafe_allow_html=True)
+                    if not dated_chart.empty:
+                        dated_chart = dated_chart.copy()
+                        dated_chart["market_label"] = [format_market_value(row.market_value, row.market_value_numeric) for _, row in dated_chart.iterrows()]
+                        figure = go.Figure(go.Scatter(x=dated_chart.date, y=dated_chart.market_value_numeric, mode="lines+markers", line=dict(color=BURGUNDY, width=3), marker=dict(size=8, color=GOLD), text=dated_chart.market_label, hovertemplate="%{x|%d %b %Y}<br>%{text}<extra></extra>"))
+                        figure.update_layout(height=360, margin=dict(l=10, r=15, t=25, b=25), yaxis=dict(gridcolor=BORDER, tickprefix="€", title="Market value"), xaxis_title="", paper_bgcolor=SURFACE, plot_bgcolor=SURFACE)
+                        st.plotly_chart(figure, width="stretch", config={"displayModeBar": False})
+                    st.markdown("#### Valuation checkpoints")
+                    for _, value in dated_values.iterrows():
+                        label = f"{safe(value.value_date, 'Date not listed')} · {format_market_value(value.market_value, value.market_value_numeric)}"
+                        with st.expander(label):
+                            cols = st.columns(3, gap="small")
+                            for col, name, detail in [(cols[0], "Club", safe(value.club)), (cols[1], "Age", safe(value.age_at_valuation)), (cols[2], "Numeric value", f"€{value.market_value_numeric:,.0f}" if pd.notna(value.market_value_numeric) else "Not recorded")]:
+                                with col:
+                                    st.markdown(metric(name, detail), unsafe_allow_html=True)
         with tabs[4]:
-            injuries = load_history(canonical_id, "injuries").sort_values(["from_date", "season"], ascending=False, na_position="last")
-            st.markdown("<div class='profile-section-head'>Availability record</div>", unsafe_allow_html=True)
-            if injuries.empty:
-                st.markdown("<div class='profile-empty'>No injury events are recorded. This does not imply the player has never been injured.</div>", unsafe_allow_html=True)
-            else:
-                missed = pd.to_numeric(injuries.games_missed, errors="coerce").fillna(0).sum()
-                c1, c2, c3 = st.columns(3)
-                with c1:
-                    st.markdown(metric("Recorded events", len(injuries)), unsafe_allow_html=True)
-                with c2:
-                    st.markdown(metric("Games missed", int(missed)), unsafe_allow_html=True)
-                with c3:
-                    st.markdown(metric("Availability indicator", f"{availability_score(canonical_id):.0f}/100", "Based on recorded events"), unsafe_allow_html=True)
-                for _, injury in injuries.iterrows():
-                    with st.container(border=True):
-                        st.markdown(f"**{esc(safe(injury.injury, 'Injury not specified'))}** · {esc(safe(injury.season))}")
-                        st.caption(f"{safe(injury.from_date, 'Start not recorded')} → {safe(injury.until_date, 'End not recorded')} · {safe(injury.days_out, 'Duration not recorded')} · {safe(injury.games_missed, 'Games missed not recorded')} games missed")
+            if tabs[4].open:
+                injuries = load_history(canonical_id, "injuries").sort_values(["from_date", "season"], ascending=False, na_position="last")
+                st.markdown("<div class='profile-section-head'>Availability record</div>", unsafe_allow_html=True)
+                if injuries.empty:
+                    st.markdown("<div class='profile-empty'>No injury events are recorded. This does not imply the player has never been injured.</div>", unsafe_allow_html=True)
+                else:
+                    missed = pd.to_numeric(injuries.games_missed, errors="coerce").sum(min_count=1)
+                    c1, c2, c3 = st.columns(3)
+                    with c1:
+                        st.markdown(metric("Recorded events", len(injuries)), unsafe_allow_html=True)
+                    with c2:
+                        st.markdown(metric("Games missed", int(missed) if pd.notna(missed) else '—'), unsafe_allow_html=True)
+                    with c3:
+                        durations=pd.to_numeric(injuries.days_out.astype(str).str.extract(r'(\d+)',expand=False),errors='coerce')
+                        st.markdown(metric('Recorded days out',int(durations.sum()) if durations.notna().any() else '—','Sum of reported event durations'),unsafe_allow_html=True)
+                    for _, injury in injuries.iterrows():
+                        with st.container(border=True):
+                            st.markdown(f"**{esc(safe(injury.injury, 'Injury not specified'))}** · {esc(safe(injury.season))}")
+                            st.caption(f"{safe(injury.from_date, 'Start not recorded')} → {safe(injury.until_date, 'End not recorded')} · {safe(injury.days_out, 'Duration not recorded')} · {safe(injury.games_missed, 'Games missed not recorded')} games missed")
 
 
 elif page == "Compare Players":
@@ -2624,15 +2926,16 @@ elif page == "Compare Players":
     if club != "All":
         work = work[work.club == club]
     with search_cols[2]:
-        position = st.selectbox("Position", options_from(work, "position"), key="compare_position")
+        position = st.selectbox("Position", ['All',*POSITION_FILTERS], key="compare_position")
     if position != "All":
-        work = work[work.position == position]
+        work = work[work.position.map(lambda value:bool(role_position_codes(value)[0] & POSITION_FILTERS[position]))]
     with search_cols[3]:
         query = st.text_input("Find a player", placeholder="Name...", key="compare_search")
     if query.strip():
-        work = work[work.player_name.str.contains(query.strip(), case=False, na=False)]
+        search_names=work.player_name+' '+work.name_aliases
+        work = work[search_names.str.contains(query.strip(), case=False, na=False, regex=False)]
     choices = work.sort_values(["has_scouting_data", "player_name"], ascending=[False, True]).canonical_id.tolist()
-    labels = {row.canonical_id: f"{row.player_name} · {row.club}" for _, row in work.iterrows()}
+    labels = {row.canonical_id: player_display_label(row) for _, row in work.iterrows()}
     example_ids = ["TM:1334338", "TM:1266270"]
     defaults = example_ids if all(player_id in choices for player_id in example_ids) else choices[:2]
     selected = st.multiselect("Select 2–4 players", choices, default=defaults, max_selections=4,
@@ -2695,6 +2998,16 @@ elif page == "Compare Players":
                          "coverage": {}, "fit": None, "present": None, "required": None} for row in rows]
         axis_order = list(dict.fromkeys(axis for item in profile_data for axis in item["scores"]))
 
+    # Recompute every compared axis from exactly the same observations and units.
+    # Never overlay position-specific percentiles with unrelated definitions.
+    comparison_mapping=dimension_rules if role_item else mapping
+    compared_attributes=[attr_dict(row.canonical_id) for row in rows]
+    shared_rules,shared_scores=shared_dimensions(compared_attributes,comparison_mapping)
+    axis_order=list(shared_rules)
+    for item,scores in zip(profile_data,shared_scores):
+        item['scores']=scores
+        item['coverage']={axis:(len(names),len(comparison_mapping[axis])) for axis,names in shared_rules.items()}
+
     colors = ["#C99A28", "#0FA995", "#8B2434", "#347FA5"]
     st.markdown("""<style>
     .comparison-person {border:1px solid #DDD8CF;border-radius:16px;padding:15px;background:#FAF9F6;min-height:250px;}
@@ -2715,7 +3028,7 @@ elif page == "Compare Players":
         # Partial profiles are still useful in comparison.  Do not turn a missing
         # role-fit calculation into a failure message: the radar below simply
         # renders the dimensions that this player actually has.
-        fit_text = f"{float(fit.score):.0f} / 100" if fit is not None else "Profile available"
+        fit_text = f"{float(fit.score):.0f} / 100" if fit is not None else ('Partial profile' if attr_dict(row.canonical_id) else 'Roster profile')
         coverage = f"{item['present']} role indicators recorded" if item["required"] else "Available profile indicators"
         return (f"<div class='comparison-person' style='border-top:3px solid {color}'>"
                 f"{photo_html(row, 'small')}<div class='comparison-name'>{esc(row.player_name)}</div>"
@@ -2758,7 +3071,9 @@ elif page == "Compare Players":
                            angularaxis=dict(gridcolor="#DCE6F0", tickfont=dict(size=11, color=NAVY))),
                 legend=dict(orientation="h", y=-.12))
             st.plotly_chart(fig, width="stretch", config={"displayModeBar": False}, key="comparison_role_radar")
-            st.caption("The chart uses available supporting indicators on a 0–100 scale. Gaps are not zero; incomplete profiles appear as points.")
+            st.caption('Every axis uses the same contributing indicators for all selected players, normalized to 0–100. Only shared measurements enter the comparison. Role scores describe suitability within each recorded positional peer group.')
+            with st.expander('Comparison basis'):
+                for axis,names in shared_rules.items():st.caption(f"{axis} · {', '.join(names)}")
 
     st.markdown("<div class='profile-section-head' style='margin-top:1rem'>Profile coverage</div>", unsafe_allow_html=True)
     coverage_cols = st.columns(len(profile_data))
