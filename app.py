@@ -467,7 +467,7 @@ def load_attribute_profiles(canonical_id: str) -> pd.DataFrame:
         return result
     result["edition_rank"] = result.fm_edition.map(fm_edition_rank)
     result["link_rank"] = result.link_confidence.map(
-        lambda value: {"LINKED_USER_PROFILE": 3, "MASTER_ONLY": 2, "LEGACY_DATABASE": 1, "PROVISIONAL_USER_LINK": 0}.get(str(value), 0)
+        lambda value: {"LINKED_USER_PROFILE": 3, "EXACT_NAME_AND_CLUB": 3, "EXACT_NAME_AND_DOB": 3, "MASTER_ONLY": 2, "LEGACY_DATABASE": 1, "PROVISIONAL_USER_LINK": 0}.get(str(value), 0)
     )
     result["attribute_count"] = pd.to_numeric(result.attribute_count, errors="coerce").fillna(0).astype(int)
     return result.sort_values(
@@ -554,8 +554,11 @@ def load_roles(canonical_id: str) -> pd.DataFrame:
     return sql(
         """
         SELECT phase, role, MAX(score) AS score
-        FROM roles
-        WHERE canonical_id=?
+        FROM roles r
+        WHERE canonical_id=? AND NOT EXISTS (
+            SELECT 1 FROM excluded_attribute_sources e
+            WHERE e.canonical_id=r.canonical_id AND e.source=r.source
+        )
         GROUP BY phase, role
         ORDER BY phase, score DESC
         """,
@@ -693,7 +696,7 @@ def ambiguous_cached_photo_ids(revision: tuple) -> set[str]:
     """A portrait cached for different named people cannot identify both."""
     rows = sql('''SELECT DISTINCT a.canonical_id FROM player_photo_assets a
                   JOIN (SELECT a2.sha256 FROM player_photo_assets a2
-                        JOIN players p2 ON p2.canonical_id=a2.canonical_id
+                        JOIN visible_players p2 ON p2.canonical_id=a2.canonical_id
                         WHERE a2.status='cached' AND TRIM(COALESCE(a2.sha256,''))<>''
                         GROUP BY a2.sha256 HAVING COUNT(DISTINCT p2.player_name)>1) bad
                     ON bad.sha256=a.sha256 WHERE a.status='cached' ''')
@@ -1431,8 +1434,11 @@ def cached_peer_percentile_table(revision: tuple) -> pd.DataFrame:
     data = peer_attribute_table().copy()
     if data.empty:
         return data
-    data["peer_count"] = data.groupby(["lane", "attribute"])["canonical_id"].transform("count")
-    ranks=data.groupby(['lane','attribute']).normalized.rank(method='average')
+    # Full-backs and wing-backs share the wide-defender comparison pool.
+    # Keep each player's actual lane for the position-specific radar and roles.
+    data['peer_family'] = data.lane.replace({'WB(L/R)': 'D(L/R)'})
+    data["peer_count"] = data.groupby(["peer_family", "attribute"])["canonical_id"].transform("count")
+    ranks=data.groupby(['peer_family','attribute']).normalized.rank(method='average')
     data['percentile']=(ranks-.5)/data.peer_count*100.0
     data=data[data.lane.ne('') & data.peer_count.ge(8)].copy()
     return data
@@ -1754,7 +1760,21 @@ def render_player_canvas(canonical_id: str) -> None:
             st.markdown("<div class='profile-section-head'>Player record</div>",unsafe_allow_html=True)
             match=match_profile_figure(canonical_id)
             if match is not None:st.plotly_chart(match,width='stretch',config={'displayModeBar':False},key=f'partial_matches_{canonical_id}')
-            else:st.caption('Roster and identity details are available. Technical measurements and match records have not yet been sourced.')
+            else:
+                published=sql('''SELECT match_title, competition, role, event, source_url FROM official_match_evidence
+                                 WHERE canonical_id=? ORDER BY published_date DESC LIMIT 3''',(canonical_id,))
+                other=sql('SELECT 1 FROM category3_v51_performance_facts WHERE canonical_id=? LIMIT 1',(canonical_id,))
+                if not published.empty or not other.empty:
+                    st.caption('Technical measurements are unavailable. Individual published match evidence is available under Career.')
+                    for _, evidence in published.iterrows():
+                        detail = f"{safe(evidence.role)} · {safe(evidence.competition)}"
+                        if safe(evidence.event, ''):
+                            detail += f" · {safe(evidence.event)}"
+                        st.markdown(f"**{esc(evidence.match_title)}**")
+                        st.caption(detail)
+                        st.link_button('Read match report', evidence.source_url, key=f"overview_match_{canonical_id}_{evidence.match_title}")
+                else:
+                    st.caption('Roster and identity details are available. Technical measurements and match records have not yet been sourced.')
         return
     charts = {
         "Profile fingerprint": (profile_fingerprint_figure, "The player is highlighted against actual profiles from the same positional peer group."),
@@ -2348,7 +2368,8 @@ if page == "Academy Directory":
                             with icon_col:
                                 st.markdown(logo_html(directory_logo_src(item), item.club, "dir-list-logo", item.academy_logo_fallback), unsafe_allow_html=True)
                             with club_col:
-                                label = f"{'●  ' if selected else ''}{item.club} Academy  ·  {safe(item.academy_category)}  ›"
+                                category_label = 'Former Category 4' if item.club == 'Harrogate Town' else safe(item.academy_category)
+                                label = f"{'●  ' if selected else ''}{item.club} Academy  ·  {category_label}  ›"
                                 if st.button(label, key=f"directory_select_v3_{item.club}", width="stretch"):
                                     st.session_state.directory_selected_v3 = item.club
                                     st.session_state.selected_club = item.club
@@ -2442,21 +2463,25 @@ if page == "Academy Directory":
         if chosen and chosen in shown.club.tolist():
             meta = shown[shown.club == chosen].iloc[0]
             logo = directory_logo_src(meta)
+            category_label = 'Former Category 4' if chosen == 'Harrogate Town' else meta.academy_category
             st.markdown(
                 f"<div class='directory-detail-head'>"
                 f"{logo_html(logo, chosen, 'directory-detail-logo', meta.academy_logo_fallback)}"
                 f"<div><div class='directory-detail-name'>{esc(chosen)}<br>Academy</div>"
                 f"<div class='directory-detail-region'>⌖ {esc(meta.region)}</div>"
-                f"<span class='pill'>{esc(meta.academy_category)}</span></div></div>"
+                f"<span class='pill'>{esc(category_label)}</span></div></div>"
                 f"<div class='directory-tabs'><div class='directory-tab active'>Overview</div>"
                 f"<div class='directory-tab'>Squad Context</div><div class='directory-tab'>Location</div></div>"
                 f"<div class='directory-overview'>Academy programme in {esc(meta.region)} with recorded youth-squad coverage shown from the current scouting database.</div>"
                 f"<div class='directory-fact-grid'>"
-                f"<div class='directory-fact'><i>⌂</i><span>Academy Category</span><b>{esc(meta.academy_category)}</b></div>"
+                f"<div class='directory-fact'><i>⌂</i><span>Academy Category</span><b>{esc(category_label)}</b></div>"
                 f"<div class='directory-fact'><i>♙</i><span>Youth Squads</span><b>{' · '.join([label for label, value in [('U18', meta.u18_count), ('U19', meta.u19_count), ('U21', meta.u21_count), ('Academy', meta.academy_squad_count)] if int(value)>0]) or 'Not recorded'}</b></div>"
                 f"<div class='directory-fact'><i>⌖</i><span>Region</span><b>{esc(meta.region)}</b></div></div>",
                 unsafe_allow_html=True,
             )
+            if chosen == 'Harrogate Town':
+                st.caption('Historical category: the club reported replacing its EPPP Category 4 academy with an education partnership at the end of 2024/25. The recorded squads remain available here.')
+                st.link_button('View club accounts', 'https://find-and-update.company-information.service.gov.uk/company/02523873/filing-history')
             squad_title, squad_toggle = st.columns([1.2, 1], vertical_alignment="center")
             with squad_title:
                 st.markdown("<div class='directory-section-title'>Squad Context</div>", unsafe_allow_html=True)
@@ -2534,10 +2559,13 @@ elif page == "Club Profile":
                 break
     st.markdown(
         f"<div class='panel club-hero'>{logo_html(club_logo, club, fallback_url=meta.academy_logo_fallback)}<div>"
-        f"<div class='page-kicker'>Academy profile · {esc(meta.academy_category)}</div>"
+        f"<div class='page-kicker'>Academy profile · {esc('Former Category 4' if club == 'Harrogate Town' else meta.academy_category)}</div>"
         f"<div class='club-name'>{esc(club)}</div><div class='meta-line'>Explore the academy squads and their players</div></div></div>",
         unsafe_allow_html=True,
     )
+    if club == 'Harrogate Town':
+        st.caption('Historical category: the club reported replacing its EPPP Category 4 academy with an education partnership at the end of 2024/25. The recorded squads remain available here.')
+        st.link_button('View club accounts', 'https://find-and-update.company-information.service.gov.uk/company/02523873/filing-history')
     squad_options = available_squad_levels(club)
     unfilled_programmes = sql(
         """SELECT squad_level, roster_status FROM academy_teams
@@ -2850,10 +2878,21 @@ elif page == "Player Profile":
                             for _, record in season_rows.iterrows():
                                 st.caption(f"{safe(record.competition, 'Competition not listed')} · {safe(record.club, 'Club not listed')} · {show_count(record.appearances)} apps · {show_count(record.minutes)} minutes · {show_count(record.goals)} goals · {show_count(record.assists)} assists · {record.record_scope}")
                 match_facts=sql('SELECT season,competition,metric,value,record_type,source_url FROM category3_v51_performance_facts WHERE canonical_id=?',(canonical_id,))
-                if not match_facts.empty:
+                official_match_facts=sql('''SELECT published_date,match_title,competition,role,event,source_url
+                    FROM official_match_evidence WHERE canonical_id=? ORDER BY published_date DESC''',(canonical_id,))
+                if not match_facts.empty or not official_match_facts.empty:
                     with st.expander('Additional published match evidence'):
                         st.caption('These observations are retained separately and are not added to competition or season totals.')
-                        st.dataframe(match_facts.rename(columns={'record_type':'Context','source_url':'Source'}),hide_index=True,width='stretch')
+                        for _, evidence in official_match_facts.iterrows():
+                            st.markdown(f"**{esc(evidence.match_title)}** · {esc(evidence.competition)}")
+                            details = f"{safe(evidence.role)} · Report published {safe(evidence.published_date)}"
+                            if safe(evidence.event, ''):
+                                details += f" · {safe(evidence.event)}"
+                            st.caption(details)
+                            st.link_button('Read official match report', evidence.source_url,
+                                           key=f"match_report_{canonical_id}_{evidence.published_date}")
+                        if not match_facts.empty:
+                            st.dataframe(match_facts.rename(columns={'record_type':'Context','source_url':'Source'}),hide_index=True,width='stretch')
         with tabs[3]:
             if tabs[3].open:
                 st.markdown("<div class='profile-section-head'>Market value history</div>", unsafe_allow_html=True)

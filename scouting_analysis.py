@@ -26,6 +26,10 @@ def attribute_name(value: object) -> str:
 def legacy_scale(source: object) -> float | None:
     """Use the importer's declared units, never a player's observed maximum."""
     text = str(source if source is not None else '').casefold()
+    # The first importer multiplied 0-20 site ratings by five before writing
+    # the legacy attributes table.  The later V51 importer kept 0-20 units.
+    if text.startswith('footyshoe fm26'):
+        return 100.0
     if 'footyshoe' in text:
         return 20.0
     if any(s in text for s in ('efem', 'fminside', 'sortitoutsi', 'squadcompass', 'footballmanagerblog')):
@@ -56,7 +60,7 @@ def select_attribute_values(raw: pd.DataFrame) -> pd.DataFrame:
     frame = frame[~frame.attribute.str.startswith('Unlabeled Slot')].copy()
     frame['normalized_score'] = frame.score * 100.0 / frame.scale_max
     frame['link_rank'] = frame.link_confidence.map({
-        'LINKED_USER_PROFILE':3,'EXACT_NAME_AND_CLUB':3,'VERIFIED_NAME_VARIANT_AND_CLUB':3,'MASTER_ONLY':2,
+        'LINKED_USER_PROFILE':3,'EXACT_NAME_AND_CLUB':3,'EXACT_NAME_AND_DOB':3,'VERIFIED_NAME_VARIANT_AND_CLUB':3,'MASTER_ONLY':2,
         'LEGACY_DATABASE':1,'PROVISIONAL_USER_LINK':0}).fillna(1)
     frame['breadth'] = frame.groupby(['canonical_id','profile_key']).attribute.transform('nunique')
     frame['edition_rank'] = frame.fm_edition.map(edition_rank)
