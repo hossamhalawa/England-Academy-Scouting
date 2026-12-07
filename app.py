@@ -658,9 +658,9 @@ def photo_html(row: pd.Series, style_class: str = "") -> str:
     local_path = '' if conflicting else safe(row.get("cached_photo_path"), "")
     url = ""
     if local_path:
-        photo_path = Path(local_path)
-        if not photo_path.is_file():
-            photo_path = ROOT / "data" / "player_photos" / PureWindowsPath(local_path).name
+        # Cached paths may have been written on another Windows machine. Resolve
+        # the portable filename within this checkout before reading the image.
+        photo_path = ROOT / "data" / "player_photos" / PureWindowsPath(local_path).name
         if photo_path.is_file():
             url = local_photo_data(str(photo_path), photo_path.stat().st_mtime_ns)
     if not url and not conflicting:
