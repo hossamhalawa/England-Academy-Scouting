@@ -103,7 +103,6 @@ section[data-testid="stSidebar"] div[role="radiogroup"] p {{ font-weight:800; }}
 .photo-wrap.hero {{ width:96px; aspect-ratio:1/1.10; flex:0 0 96px; }}
 .photo-initial {{ color:#94A3B8; font-size:1.8rem; font-weight:950; letter-spacing:.02em; }}
 .photo-wrap img {{ position:absolute; inset:0; width:100%; height:100%; object-fit:cover; object-position:50% 12%; }}
-.photo-wrap img[hidden] {{ display:none !important; }}
 .player-card-name {{ color:{NAVY}; font-size:1rem; font-weight:950; margin-top:.7rem; line-height:1.15; }}
 .player-card-meta {{ color:{MUTED}; font-size:.75rem; margin-top:.25rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
 .mv {{ color:{NAVY}; font-size:.78rem; font-weight:900; margin-top:.46rem; }}
@@ -675,8 +674,8 @@ def photo_html(row: pd.Series, style_class: str = "") -> str:
     fallbacks = list(dict.fromkeys(candidate for candidate in candidates if candidate and candidate != url))
     fallback_attr = f" data-fallbacks='{html.escape(json.dumps(fallbacks), quote=True)}'" if fallbacks else ""
     image = (
-        f"<img src='{html.escape(url, quote=True)}'{fallback_attr} loading='lazy' decoding='async' referrerpolicy='no-referrer' alt='' "
-        "onerror=\"const q=JSON.parse(this.dataset.fallbacks||'[]');const n=q.shift();this.dataset.fallbacks=JSON.stringify(q);if(n){this.src=n;}else{this.hidden=true;}\">"
+        f"<img src='{html.escape(url, quote=True)}'{fallback_attr} loading='lazy' referrerpolicy='no-referrer' alt='{esc(row.get('player_name'))}' "
+        "onerror=\"const q=JSON.parse(this.dataset.fallbacks||'[]');const n=q.shift();this.dataset.fallbacks=JSON.stringify(q);if(n){this.src=n;}else{this.style.display='none';}\">"
         if url
         else ""
     )
