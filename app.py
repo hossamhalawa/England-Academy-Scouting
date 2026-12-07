@@ -2018,8 +2018,31 @@ def set_nav(page: str, club: str | None = None, player: str | None = None) -> No
     if club is not None:
         st.session_state.selected_club = club
         st.session_state.club_profile_academy=club
+        if "CLUBS" in globals():
+            club_meta = CLUBS[CLUBS.club == club]
+            if not club_meta.empty:
+                st.session_state.club_profile_category = safe(club_meta.iloc[0].academy_category, "Category 1")
     if player is not None:
         st.session_state.selected_player = player
+
+
+def clear_directory_filters() -> None:
+    st.session_state["directory_search_v3"] = ""
+    st.session_state["directory_region_v3"] = "All regions"
+    for category in [f"Category {number}" for number in range(1, 5)]:
+        st.session_state[f"directory_category_check_{category}"] = False
+    for key in ("directory_u18_v3", "directory_u21_v3", "directory_u19_v1", "directory_academy_v3"):
+        if key in st.session_state:
+            st.session_state[key] = True
+
+
+def sync_club_profile_category() -> None:
+    category = st.session_state.get("club_profile_category")
+    matching = CLUBS.loc[CLUBS.academy_category.astype(str) == str(category), "club"].tolist()
+    if matching:
+        current = st.session_state.get("club_profile_academy")
+        if current not in matching:
+            st.session_state.club_profile_academy = sorted(matching)[0]
 
 
 if not DB_PATH.is_file():
@@ -2314,7 +2337,11 @@ if page == "Academy Directory":
         with filters_col:
             with st.container(key="directory_filters"):
                 search = st.text_input("Search", placeholder="Search academy or region", key="directory_search_v3", label_visibility="collapsed")
-                st.markdown("<div class='directory-filter-title'>Filters <a>Clear all</a></div>", unsafe_allow_html=True)
+                title_col, clear_col = st.columns([1, .72], vertical_alignment="center")
+                with title_col:
+                    st.markdown("<div class='directory-filter-title'>Filters</div>", unsafe_allow_html=True)
+                with clear_col:
+                    st.button("Clear all", key="directory_clear_all_v1", on_click=clear_directory_filters, width="stretch")
                 region_options = ["All regions"] + sorted(directory.region.unique().tolist())
                 selected_region = st.selectbox("Region", region_options, key="directory_region_v3")
                 category_options = [f"Category {number}" for number in range(1, 5)]
@@ -2525,8 +2552,16 @@ if page == "Academy Directory":
 
 
 elif page == "Club Profile":
-    club_names = CLUBS.club.tolist()
-    selected_index = club_names.index(st.session_state.selected_club) if st.session_state.selected_club in club_names else 0
+    current_club = st.session_state.get("club_profile_academy", st.session_state.selected_club)
+    current_meta = CLUBS[CLUBS.club == current_club]
+    current_category = safe(current_meta.iloc[0].academy_category, "Category 1") if not current_meta.empty else "Category 1"
+    category_options = sorted(CLUBS.academy_category.dropna().astype(str).unique().tolist())
+    if "club_profile_category" not in st.session_state:
+        st.session_state.club_profile_category = current_category
+    category_index = category_options.index(st.session_state.club_profile_category) if st.session_state.club_profile_category in category_options else (category_options.index(current_category) if current_category in category_options else 0)
+    selected_category = st.selectbox("Academy category", category_options, index=category_index, key="club_profile_category", on_change=sync_club_profile_category)
+    club_names = sorted(CLUBS.loc[CLUBS.academy_category.astype(str) == selected_category, "club"].tolist())
+    selected_index = club_names.index(current_club) if current_club in club_names else 0
     club = st.selectbox("Academy", club_names, index=selected_index, key="club_profile_academy")
     st.session_state.selected_club = club
     meta = CLUBS[CLUBS.club == club].iloc[0]
