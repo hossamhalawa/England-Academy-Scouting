@@ -178,8 +178,8 @@ section[data-testid="stSidebar"] [data-baseweb="select"] svg {{ fill:{NAVY} !imp
 @media(max-width:900px) {{ .profile-sidebar{{position:static}} .profile-photo{{max-width:150px}} }}
 @media(max-width:700px) {{ .profile-hero-row{{align-items:flex-start;gap:14px}} .profile-photo-wide{{width:88px;height:104px;flex-basis:88px}} .profile-player-name{{font-size:1.2rem}} }}
 @media(max-width:700px) {{
- .st-key-app_top_nav [data-testid="stHorizontalBlock"]{{flex-wrap:nowrap !important;overflow-x:auto;gap:.3rem !important;}}
- .st-key-app_top_nav [data-testid="stColumn"]{{min-width:max-content !important;flex:0 0 auto !important;width:auto !important;}}
+ .st-key-app_top_nav [data-testid="stHorizontalBlock"]{{display:grid !important;grid-template-columns:repeat(2,minmax(0,1fr));gap:.1rem !important;}}
+ .st-key-app_top_nav [data-testid="stColumn"]{{min-width:0 !important;width:100% !important;}}
  .st-key-app_top_nav [data-testid="stColumn"]:has(.app-brand){{display:none !important;}}
  .st-key-app_top_nav .stButton>button{{font-size:.72rem !important;white-space:nowrap;}}
 }}
@@ -2026,6 +2026,11 @@ def set_nav(page: str, club: str | None = None, player: str | None = None) -> No
         st.session_state.selected_player = player
 
 
+def open_current_club() -> None:
+    # The directory can change the selection after the header is rendered.
+    set_nav("Club Profile", st.session_state.selected_club)
+
+
 def clear_directory_filters() -> None:
     st.session_state["directory_search_v3"] = ""
     st.session_state["directory_region_v3"] = "All regions"
@@ -2033,7 +2038,7 @@ def clear_directory_filters() -> None:
         st.session_state[f"directory_category_check_{category}"] = False
     for key in ("directory_u18_v3", "directory_u21_v3", "directory_u19_v1", "directory_academy_v3"):
         if key in st.session_state:
-            st.session_state[key] = True
+            st.session_state[key] = False
 
 
 def sync_club_profile_category() -> None:
@@ -2137,6 +2142,11 @@ def apply_player_filters(frame: pd.DataFrame) -> pd.DataFrame:
 
 page = st.session_state.nav
 
+# Keep directory widget values when Streamlit removes widgets on other pages.
+for filter_key in list(st.session_state):
+    if filter_key.startswith(("directory_category_check_", "directory_search_", "directory_region_", "directory_u18_", "directory_u19_", "directory_u21_", "directory_academy_")):
+        st.session_state[filter_key] = st.session_state[filter_key]
+
 with st.container(key="app_top_nav"):
     nav_cols = st.columns([2.25, 1.12, .86, .72, .92])
     with nav_cols[0]:
@@ -2148,7 +2158,7 @@ with st.container(key="app_top_nav"):
     with nav_cols[2]:
         st.button("Club Profile", key="app_nav_club", width="stretch",
                   type="primary" if page == "Club Profile" else "secondary",
-                  on_click=set_nav, args=("Club Profile", st.session_state.selected_club, None))
+                  on_click=open_current_club)
     with nav_cols[3]:
         st.button("Players", key="app_nav_players", width="stretch",
                   type="primary" if page == "Player Profile" else "secondary",
@@ -2371,14 +2381,14 @@ if page == "Academy Directory":
                     with squad_filters[0]:
                         only_academy = st.checkbox("Academy", value=True, key="directory_academy_v3")
 
-                shown = directory[directory.academy_category.isin(selected_categories)].copy()
+                shown = directory[directory.academy_category.isin(selected_categories or all_categories)].copy()
                 if selected_region != "All regions":
                     shown = shown[shown.region == selected_region]
                 if search.strip():
                     query = search.strip()
                     mask = shown.club.str.contains(query, case=False, na=False, regex=False) | shown.region.str.contains(query, case=False, na=False, regex=False)
                     shown = shown[mask]
-                if not (only_u18 and only_u21 and (not has_u19 or only_u19) and (not has_academy or only_academy)):
+                if any((only_u18, only_u19, only_u21, only_academy)) and not (only_u18 and only_u21 and (not has_u19 or only_u19) and (not has_academy or only_academy)):
                     selected_squads = pd.Series(False, index=shown.index)
                     for selected, column in [(only_u18, 'u18_count'), (only_u19, 'u19_count'),
                                              (only_u21, 'u21_count'), (only_academy, 'academy_squad_count')]:
@@ -2625,6 +2635,12 @@ elif page == "Club Profile":
     if 'All academy players' in squad_options:
         st.caption('The combined list includes all recorded players once. Team tabs use recorded squad membership; a player may appear in more than one squad.')
     roster = load_team_players(club, squad_level)
+    evidence = load_roster_sources(club, squad_level)
+    st.caption(f"{len(roster)} recorded players · Completeness unverified. Registrations, loans and appearances are separate evidence.")
+    for _, entry in evidence.iterrows():
+        st.caption(f"{entry.coverage} · {safe(entry.published_date, 'Date unavailable')}")
+    if club == "Blackpool" and squad_level != "U18":
+        st.caption("Knight and Whaite are listed here by parent club. [Club loan update, 2 Dec 2026](https://www.blackpoolfc.co.uk/news/2026/december/02/loan-watch--december-2026/)")
     if roster.empty:
         status = safe(meta.get(f"{squad_level.lower()}_roster_status", "Not recorded"), "Not recorded")
         st.info(f"No {squad_level} roster is recorded for {club} in the current database.")
@@ -2843,6 +2859,8 @@ elif page == "Player Profile":
                 st.caption("Additional player details are not available yet.")
 
     with st.container():
+        if canonical_id == "TM:1453897":
+            st.caption("[Opta profile](https://theanalyst.com/players/7091/mclloyd-oben) / Rugby Town is recorded as a loan locally and as work experience by the [league](https://www.thenpl.co.uk/articles/player-movements-up-to-sat-13-dec-1).")
         tabs = st.tabs(["Overview", "Technical profile", "Career", "Market", "Availability"], key=f"player_tabs_{canonical_id}", on_change="rerun")
         with tabs[0]:
             if tabs[0].open:
