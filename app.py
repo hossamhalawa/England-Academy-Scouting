@@ -240,6 +240,8 @@ def load_players() -> pd.DataFrame:
     frame = sql(
         """
         SELECT p.*,
+               (SELECT GROUP_CONCAT(DISTINCT m.squad_level) FROM academy_memberships m
+                WHERE m.canonical_id=p.canonical_id AND m.club=p.club) AS linked_teams,
                COALESCE((
                    SELECT a.local_path FROM player_photo_assets a
                    WHERE a.canonical_id=p.canonical_id AND a.status='cached'
@@ -634,6 +636,11 @@ def initials(name: object) -> str:
     return "".join(part[0] for part in parts[:2]).upper() or "P"
 
 
+SHARED_PORTRAITS = set(json.loads((ROOT / 'data/shared_portraits.json').read_text('utf8')))
+DOB_REVIEW = json.loads((ROOT / 'data/dob_review.json').read_text('utf8'))
+REGISTRATION_REVIEW = json.loads((ROOT / 'data/registration_review.json').read_text('utf8'))
+
+
 def photo_html(row: pd.Series, style_class: str = "") -> str:
     player_id = safe(row.get('canonical_id'), '')
     excluded_urls = excluded_player_photo_urls(database_revision()).get(player_id, set())
@@ -656,6 +663,9 @@ def photo_html(row: pd.Series, style_class: str = "") -> str:
         return '' if candidate in rejected else candidate
 
     conflicting = player_id in ambiguous_cached_photo_ids(database_revision())
+    path = PureWindowsPath(safe(row.get('cached_photo_path'), '')).name
+    if path and path in SHARED_PORTRAITS:
+        conflicting = True
     local_path = '' if conflicting else safe(row.get("cached_photo_path"), "")
     url = ""
     if local_path:
@@ -670,6 +680,8 @@ def photo_html(row: pd.Series, style_class: str = "") -> str:
     verified = usable_photo(row.get("verified_photo_url"))
     if verified:
         candidates.insert(0, verified)
+    if conflicting:
+        candidates = []
     if not url:
         url=next((candidate for candidate in candidates if candidate),'')
     fallbacks = list(dict.fromkeys(candidate for candidate in candidates if candidate and candidate != url))
@@ -1420,8 +1432,7 @@ def cached_peer_attribute_table(revision: tuple) -> pd.DataFrame:
     if raw.empty:
         return raw
     raw['normalized']=raw.normalized_score
-    age=pd.to_numeric(raw.age,errors='coerce')
-    raw=raw[age.isna()|age.le(22)].copy()
+    raw = raw.dropna(subset=['normalized']).copy()
     raw["lane"] = raw.position.map(player_lane)
     return raw[['canonical_id','lane','attribute','normalized']]
 
@@ -1460,6 +1471,17 @@ def percentile_lookup(revision:tuple) -> dict:
 def position_lookup(revision:tuple) -> dict:
     frame=sql('SELECT canonical_id,position FROM visible_players')
     return dict(zip(frame.canonical_id,frame.position))
+
+
+def peer_note(cid: str) -> str:
+    table = peer_percentile_table()
+    sample = table[table.canonical_id == cid]
+    if sample.empty:
+        return "No eligible positional peer group. At least eight recorded players per attribute are needed."
+    counts = sample.peer_count
+    return (f"{sample.peer_family.iloc[0]} · {int(counts.min())} to {int(counts.max())} players per rated attribute "
+            "across all visible academies, including this player. Ties share the average rank. "
+            "Model estimates depend on available ratings. Missing values are omitted.")
 
 
 def position_metrics(canonical_id: str) -> tuple[str, dict[str, float], dict[str, tuple[int, int]]]:
@@ -1504,7 +1526,9 @@ def role_fit_estimates(canonical_id: str, profile_key: str | None = None) -> pd.
         # Weighted geometric mean rewards a complete role profile.  A low critical
         # requirement cannot be hidden by several exceptional supporting traits.
         geometric = 100.0 * math.exp(sum(weight * math.log(max(value, 1.0) / 100.0) for value, weight in weighted) / sum(weight for _, weight in weighted))
-        critical_floor = min(core) if core else min(observed)
+        if not core:
+            continue
+        critical_floor = min(core)
         score = .78 * geometric + .22 * critical_floor
         records.append({
             "phase": str(item.get("phase", "")).replace("_", " ").title(),
@@ -1874,7 +1898,8 @@ def position_versatility_figure(canonical_id: str) -> go.Figure | None:
             continue
         percentages = []
         for name in names:
-            cohort = raw[(raw.lane == lane) & (raw.attribute == name)].normalized
+            family = ['WB(L/R)', 'D(L/R)'] if lane in ('WB(L/R)', 'D(L/R)') else [lane]
+            cohort = raw[raw.lane.isin(family) & (raw.attribute == name)].normalized
             if len(cohort) >= 8:
                 percentile=float(((cohort < own[name]).sum()+.5*(cohort==own[name]).sum())/len(cohort)*100)
                 percentages.append((name,percentile))
@@ -2635,6 +2660,12 @@ elif page == "Club Profile":
     if 'All academy players' in squad_options:
         st.caption('The combined list includes all recorded players once. Team tabs use recorded squad membership; a player may appear in more than one squad.')
     roster = load_team_players(club, squad_level)
+    if club in REGISTRATION_REVIEW:
+        reg = REGISTRATION_REVIEW[club]
+        with st.expander(f"September 2026 · U21 {reg['kind']} · {reg['registered']} registered"):
+            st.write(f"{reg['exact']} full names also occur in this academy across all squads. {reg['short']} further entries match a short name only. A name match does not verify identity or squad membership.")
+            st.dataframe(pd.DataFrame(reg['entries'], columns=['Registered name', 'Academy name check', 'List note']), hide_index=True, width='stretch')
+            st.link_button("Open registration list", reg['source'])
     evidence = load_roster_sources(club, squad_level)
     st.caption(f"{len(roster)} recorded players · Completeness unverified. Registrations, loans and appearances are separate evidence.")
     for _, entry in evidence.iterrows():
@@ -2807,12 +2838,17 @@ elif page == "Player Profile":
         with identity_column:
             st.markdown(
                 f"<div class='profile-player-name'>{esc(player.player_name)}</div>"
-                f"<div class='profile-academy'>{esc(player.club)} · {esc(safe(player.active_squads, 'Academy squad'))}</div>",
+                f"<div class='profile-academy'>{esc(player.club)} · {esc(safe(player.linked_teams, 'Academy squad'))}</div>",
                 unsafe_allow_html=True,
             )
             if safe(player.get('name_aliases'),''):
                 st.caption(f"Also listed as {player.name_aliases}")
             chips = [("position", position if safe(player.position, "") else "Position not listed")]
+            review = DOB_REVIEW.get(canonical_id)
+            if review and review['official']:
+                st.caption(f"Date of birth confirmed by [club profile]({review['official']}).")
+            elif review:
+                st.caption("Birth dates differ across sources. Age shown uses the existing database record.")
             parsed_age = age_number(player.age)
             if parsed_age is not None:
                 chips.append(("", f"Age {int(parsed_age)}"))
@@ -2869,6 +2905,7 @@ elif page == "Player Profile":
             if tabs[1].open:
                 with st.container(border=True):
                     st.markdown("<div class='profile-section-head'>Position DNA</div>", unsafe_allow_html=True)
+                    st.caption(peer_note(canonical_id))
                     radar = radar_figure(canonical_id, profile_key)
                     if radar:
                         st.plotly_chart(radar, width="stretch", config={"displayModeBar": False}, key=f"detail_radar_{canonical_id}")
@@ -3037,6 +3074,9 @@ elif page == "Compare Players":
         st.info("Select at least two players to compare.")
         st.stop()
     rows = [PLAYERS[PLAYERS.canonical_id == player_id].iloc[0] for player_id in selected]
+    with st.expander("Comparison groups and sample sizes"):
+        for item in rows:
+            st.caption(f"{item.player_name} · {peer_note(item.canonical_id)}")
     keeper_flags = {is_goalkeeper(row.canonical_id) for row in rows}
     mixed_keepers = len(keeper_flags) > 1
     lanes = [role_position_codes(row.position)[0] for row in rows]
