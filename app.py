@@ -2746,6 +2746,13 @@ elif page == "Club Profile":
     if 'All academy players' in squad_options:
         st.caption('The combined list includes all recorded players once. Team tabs use recorded squad membership; a player may appear in more than one squad.')
     roster = load_team_players(club, squad_level)
+    if squad_level in ('U18','All academy players'):
+        cup = sql('SELECT fixture_date AS Date, name AS Player, role AS Selection, number AS Shirt, url AS Source FROM cup_listings_v4 WHERE club=? ORDER BY fixture_date DESC,url,ordinal', (club,))
+        if not cup.empty:
+            with st.expander(f"FA Youth Cup 2026/27 | {cup.Source.nunique()} match sheets"):
+                st.caption("YouthHawk listings as published. Names can recur or vary by fixture. Selection does not confirm registration, and a place on the bench does not confirm an appearance.")
+                st.dataframe(cup, hide_index=True, column_config={"Source": st.column_config.LinkColumn("Source", display_text="Match sheet")})
+
     if club in REGISTRATION_REVIEW:
         reg = REGISTRATION_REVIEW[club]
         with st.expander(f"September 2026 · U21 {reg['kind']} · {reg['registered']} registered"):
