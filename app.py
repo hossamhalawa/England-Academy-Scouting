@@ -25,17 +25,17 @@ ROOT = Path(__file__).resolve().parent
 DB_PATH = ROOT / "data" / "scouting.sqlite3"
 ROLE_CRITERIA_PATH = ROOT / "data" / "role_criteria.json"
 
-# England / FA-inspired light system: Three Lions navy, St George red, and clean paper surfaces.
-NAVY = "#002B5C"
-NAVY_2 = "#001D40"
-GOLD = "#D71920"
-GOLD_2 = "#E34C52"
-BURGUNDY = "#0057B8"
-MUTED = "#5A708B"
-BORDER = "#D5E0EC"
-PAGE_BG = "#F4F7FB"
+# Light theme. Teal marks controls and blue identifies the selected player.
+NAVY = "#162F49"
+NAVY_2 = "#11283F"
+GOLD = "#08786F"
+GOLD_2 = "#16998B"
+BURGUNDY = "#245CBB"
+MUTED = "#50667A"
+BORDER = "#D9E4EB"
+PAGE_BG = "#F3F6F8"
 SURFACE = "#FFFFFF"
-SOFT_SURFACE = "#EDF3F9"
+SOFT_SURFACE = "#EAF1F6"
 
 
 st.set_page_config(
@@ -89,9 +89,9 @@ section[data-testid="stSidebar"] div[role="radiogroup"] p {{ font-weight:800; }}
 .club-logo-fallback {{ width:100%; height:100%; display:flex; align-items:center; justify-content:center; color:{NAVY}; font-size:.9rem; font-weight:950; letter-spacing:.04em; background:linear-gradient(145deg,#F6F9FC,#E4EDF6); border-radius:inherit; }}
 .club-name {{ font-size:2rem; line-height:1.05; font-weight:950; color:{NAVY}; letter-spacing:-.03em; }}
 .meta-line {{ color:{MUTED}; font-size:.88rem; margin-top:.35rem; }}
-.pill {{ display:inline-block; margin:.55rem .35rem 0 0; padding:.36rem .66rem; border-radius:999px; font-size:.7rem; font-weight:900; border:1px solid rgba(215,25,32,.28); background:rgba(215,25,32,.07); color:{NAVY}; }}
+.pill {{ display:inline-block; margin:.55rem .35rem 0 0; padding:.36rem .66rem; border-radius:999px; font-size:.7rem; font-weight:900; border:1px solid rgba(8,120,111,.28); background:rgba(8,120,111,.07); color:{NAVY}; }}
 .pill.dark {{ background:{NAVY}; border-color:{NAVY}; color:white; }}
-.pill.good {{ background:rgba(0,87,184,.08); border-color:rgba(0,87,184,.22); color:{BURGUNDY}; }}
+.pill.good {{ background:rgba(36,92,187,.08); border-color:rgba(36,92,187,.22); color:{BURGUNDY}; }}
 .club-card {{ height:156px; background:{SURFACE}; border:1px solid {BORDER}; border-radius:17px; padding:13px; box-shadow:0 7px 18px rgba(31,52,70,.045); display:flex; align-items:center; gap:12px; }}
 .club-card-logo {{ width:62px; height:62px; flex:0 0 auto; border-radius:14px; background:{SOFT_SURFACE}; display:flex; align-items:center; justify-content:center; border:1px solid {BORDER}; }}
 .club-card-logo img {{ max-width:49px; max-height:49px; object-fit:contain; }}
@@ -117,10 +117,10 @@ section[data-testid="stSidebar"] div[role="radiogroup"] p {{ font-weight:800; }}
 .profile-hero-row {{ display:flex; align-items:center; gap:22px; }}
 .profile-chip-row {{ display:flex; flex-wrap:wrap; gap:7px; margin-top:.75rem; }}
 .profile-chip {{ display:inline-flex; align-items:center; min-height:28px; border-radius:8px; padding:.28rem .62rem; background:{SOFT_SURFACE}; color:{NAVY}; font-size:.75rem; font-weight:750; }}
-.profile-chip.position {{ color:{BURGUNDY}; background:rgba(0,87,184,.08); }}
+.profile-chip.position {{ color:{BURGUNDY}; background:rgba(36,92,187,.08); }}
 .profile-player-name {{ color:{NAVY}; font-size:1.45rem; line-height:1.13; font-weight:900; letter-spacing:-.025em; overflow-wrap:anywhere; }}
 .profile-academy {{ color:{MUTED}; font-size:.82rem; margin-top:.35rem; }}
-.profile-position {{ display:inline-block; margin-top:.65rem; padding:.3rem .62rem; border-radius:7px; color:{BURGUNDY}; background:rgba(0,87,184,.08); font-size:.76rem; font-weight:850; }}
+.profile-position {{ display:inline-block; margin-top:.65rem; padding:.3rem .62rem; border-radius:7px; color:{BURGUNDY}; background:rgba(36,92,187,.08); font-size:.76rem; font-weight:850; }}
 .role-identity-row {{ display:flex; flex-wrap:wrap; gap:7px; margin-top:.72rem; }}
 .role-identity-chip {{ display:inline-flex; align-items:center; gap:6px; border:1px solid {BORDER}; border-radius:9px; padding:.38rem .58rem; background:{SOFT_SURFACE}; color:{NAVY}; font-size:.71rem; }}
 .role-identity-chip b {{ font-weight:900; }}
@@ -187,6 +187,22 @@ section[data-testid="stSidebar"] [data-baseweb="select"] svg {{ fill:{NAVY} !imp
 """,
     unsafe_allow_html=True,
 )
+
+
+def draw_chart(figure, **kwargs):
+    """Keep explicit series colours and a consistent type scale across views."""
+    figure.update_layout(
+        font=dict(family="Arial, sans-serif", size=12, color=NAVY),
+        hoverlabel=dict(bgcolor=NAVY, bordercolor=NAVY, font=dict(color="white", size=13)),
+    )
+    figure.update_xaxes(automargin=True, title_standoff=5, title_font_size=12)
+    figure.update_yaxes(automargin=True, title_standoff=5, title_font_size=12)
+    if figure.layout.polar.angularaxis.gridcolor:
+        figure.update_polars(
+            angularaxis=dict(tickfont=dict(size=12, color=NAVY), linecolor="#ACC2D1", gridcolor="#CDDCE7"),
+            radialaxis=dict(tickfont=dict(size=10, color=MUTED), linecolor="#ACC2D1", gridcolor="#D1DFE8"),
+        )
+    return st.plotly_chart(figure, theme=None, **kwargs)
 
 
 def db() -> sqlite3.Connection:
@@ -985,10 +1001,10 @@ def render_role_fit(canonical_id: str, profile_key: str | None = None, detailed:
                 f"Leading profile: **{role_row.role}** · role fit {float(role_row.score):.0f}/100 · "
                 f"{int(role_row.known)}/{int(role_row.required)} supporting indicators available"
             )
-            phase_color = "#A8793F" if phase == "In Possession" else "#7C8992"
+            phase_color = "#08786F" if phase == "In Possession" else "#7C8992"
             figure.update_traces(line_color=phase_color, marker_color=phase_color,
                                  fillcolor="rgba(111,143,139,.12)" if phase == "In Possession" else "rgba(140,166,181,.12)")
-            st.plotly_chart(
+            draw_chart(
                 figure, width="stretch", config={"displayModeBar": False},
                 key=f"role_radar_{'detail' if detailed else 'overview'}_{phase}_{canonical_id}",
             )
@@ -1563,8 +1579,10 @@ def radar_figure(canonical_id: str, profile_key: str | None = None) -> go.Figure
         fillcolor="rgba(108,117,125,.06)", hoverinfo="skip", showlegend=False))
     figure.add_trace(go.Scatterpolar(r=values + [values[0]], theta=labels + [labels[0]], mode="lines+markers",
         line=dict(color=BURGUNDY, width=3), marker=dict(size=8, color=GOLD, line=dict(color="white", width=1.5)),
-        fill="toself", fillcolor="rgba(154,109,58,.16)", text=hover + [hover[0]], hovertemplate="%{text}<extra></extra>", showlegend=False))
-    figure.update_layout(height=440, margin=dict(l=55, r=55, t=12, b=20), paper_bgcolor="rgba(0,0,0,0)",
+        fill="toself", fillcolor="rgba(36,92,187,.14)", text=hover + [hover[0]], hovertemplate="%{text}<extra></extra>", showlegend=False))
+    figure.update_polars(angularaxis=dict(tickmode="array", tickvals=labels,
+        ticktext=[f"{esc(label)}<br><b>{scores[label]:.0f}</b>" for label in labels]))
+    figure.update_layout(height=440, margin=dict(l=82, r=82, t=34, b=38), paper_bgcolor="rgba(0,0,0,0)",
         polar=dict(bgcolor="rgba(0,0,0,0)", radialaxis=dict(visible=True, range=[0,100], tickvals=[25,50,75,100], gridcolor="#D6E2EE", tickfont=dict(size=9, color=MUTED)),
                    angularaxis=dict(gridcolor="#DCE6F0", linecolor="#C9D8E6", tickfont=dict(size=11, color=NAVY))))
     return figure
@@ -1656,14 +1674,17 @@ def profile_fingerprint_figure(canonical_id: str) -> go.Figure | None:
         observed_x = [index for index, value in enumerate(row.tolist()) if pd.notna(value)]
         observed_y = [row.iloc[index] for index in observed_x]
         if len(observed_x) >= 3:
-            fig.add_trace(go.Scatter(x=observed_x, y=observed_y, mode="lines", line=dict(color="rgba(91,120,115,.10)", width=1), hoverinfo="skip", showlegend=False))
+            fig.add_trace(go.Scatter(x=observed_x, y=observed_y, mode="lines", line=dict(color="rgba(92,124,153,.075)", width=1), hoverinfo="skip", showlegend=False))
     fig.add_trace(go.Scatter(x=x, y=[scores[label] for label in labels], mode="lines+markers", name="Selected player",
-        line=dict(color=BURGUNDY, width=3.6), marker=dict(size=10, color=GOLD, line=dict(color="white", width=2)),
+        line=dict(color=BURGUNDY, width=3.2), marker=dict(size=11, color=BURGUNDY, line=dict(color="white", width=2)),
         text=[f"<b>{esc(label)}</b><br>Positional index: {scores[label]:.0f}" for label in labels], hovertemplate="%{text}<extra></extra>"))
-    fig.add_hline(y=50, line=dict(color="rgba(104,119,131,.55)", dash="dot", width=1.3), annotation_text="50 reference", annotation_position="bottom right", annotation_font=dict(size=10,color=MUTED))
+    fig.update_traces(selector=dict(name="Selected player"), mode="lines+markers+text",
+        texttemplate="<b>%{y:.0f}</b>", textposition=["bottom center" if v>80 else "top center" for v in scores.values()],
+        textfont=dict(color="#153F87",size=13),cliponaxis=False)
+    fig.add_hline(y=50, line=dict(color="#617B93", dash="dot", width=1.3), annotation_text="", annotation_position="bottom right", annotation_font=dict(size=10,color=MUTED))
     fig.update_layout(height=480, margin=dict(l=12,r=12,t=20,b=64), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
         xaxis=dict(tickmode="array", tickvals=x, ticktext=labels, tickangle=-24, showgrid=False, zeroline=False, tickfont=dict(size=11,color=NAVY)),
-        yaxis=dict(range=[0,100], showticklabels=False, gridcolor="#DCE6F0", zeroline=False), showlegend=False)
+        yaxis=dict(range=[0,100], tickvals=[0,25,50,75,100], tickfont=dict(size=11,color=MUTED), automargin=True, gridcolor="#DCE6F0", zeroline=False), showlegend=False)
     return fig
 
 
@@ -1685,10 +1706,12 @@ def role_landscape_figure(canonical_id: str) -> go.Figure | None:
             values = [percentiles[name] for name in template[metric_name] if name in required and name in percentiles]
             row.append(sum(values) / len(values) if values else None)
         z.append(row)
-        row_labels.append(f"{role.role} · {role.phase.replace(' ', ' ').lower()}")
+        row_labels.append(f"{role.role} · {role.phase.lower()}")
     fig = go.Figure(go.Heatmap(z=z, x=columns, y=row_labels, zmin=0, zmax=100,
-        colorscale=[[0, "#EEF0EC"], [.45, "#B6D1CA"], [.72, "#6F9993"], [1, BURGUNDY]],
+        hoverongaps=False, texttemplate="%{z:.0f}", textfont=dict(size=11),
+        colorscale=[[0, "#EFF3F8"], [.35, "#BCDADB"], [.60, "#56B8AC"], [.8, "#08786F"], [1, "#10465A"]],
         showscale=False, hovertemplate="<b>%{y}</b><br>%{x}: %{z:.0f} requirement index<extra></extra>", xgap=2, ygap=2))
+    fig.data[0].update(text=[["" if value is None else ("&lt;1" if 0 < value < 1 else f"{value:.0f}") for value in row] for row in z], texttemplate="%{text}")
     fig.update_layout(height=300, margin=dict(l=8,r=8,t=12,b=74), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
         xaxis=dict(tickangle=-24, tickfont=dict(size=10,color=NAVY)), yaxis=dict(autorange="reversed", tickfont=dict(size=10,color=NAVY)))
     return fig
@@ -1728,13 +1751,13 @@ def peer_context_figure(canonical_id: str) -> go.Figure | None:
     player_x = sum(scores[name] for name in x_metrics if name in scores) / len([name for name in x_metrics if name in scores])
     player_y = sum(scores[name] for name in y_metrics if name in scores) / len([name for name in y_metrics if name in scores])
     fig = go.Figure()
-    fig.add_trace(go.Scatter(x=available.x, y=available.y, mode="markers", marker=dict(size=6, color="rgba(91,120,115,.34)"), hoverinfo="skip", showlegend=False))
-    fig.add_trace(go.Scatter(x=[player_x], y=[player_y], mode="markers", marker=dict(size=16, color=BURGUNDY, line=dict(color="white", width=3)), name="Selected player", hovertemplate="<b>Selected player</b><extra></extra>"))
+    fig.add_trace(go.Scatter(x=available.x, y=available.y, mode="markers", marker=dict(size=6, color="rgba(96,125,153,.43)"), hoverinfo="skip", showlegend=False))
+    fig.add_trace(go.Scatter(x=[player_x], y=[player_y], mode="markers", marker=dict(size=16, color=BURGUNDY, line=dict(color="white", width=3)), name="Selected player", hovertemplate="<b>Selected player</b><br>%{x:.0f} horizontal · %{y:.0f} vertical<extra></extra>"))
     fig.add_hline(y=50, line=dict(color="#C9D8E6", dash="dot", width=1))
     fig.add_vline(x=50, line=dict(color="#C9D8E6", dash="dot", width=1))
     fig.update_layout(height=280, margin=dict(l=16,r=12,t=16,b=42), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-        xaxis=dict(range=[0,100], title=x_title, showticklabels=False, gridcolor="#DCE6F0", zeroline=False, title_font=dict(size=10,color=MUTED)),
-        yaxis=dict(range=[0,100], title=y_title, showticklabels=False, gridcolor="#DCE6F0", zeroline=False, title_font=dict(size=10,color=MUTED)), showlegend=False)
+        xaxis=dict(range=[0,100], title=x_title, tickvals=[0,50,100], automargin=True, gridcolor="#DCE6F0", zeroline=False, title_font=dict(size=10,color=MUTED)),
+        yaxis=dict(range=[0,100], title=y_title, tickvals=[0,50,100], automargin=True, gridcolor="#DCE6F0", zeroline=False, title_font=dict(size=10,color=MUTED)), showlegend=False)
     return fig
 
 
@@ -1779,12 +1802,12 @@ def render_player_canvas(canonical_id: str) -> None:
         chart=recorded_profile_figure(canonical_id)
         if chart is not None:
             st.markdown("<div class='profile-section-head'>Recorded technical profile</div>",unsafe_allow_html=True)
-            st.plotly_chart(chart,width='stretch',config={'displayModeBar':False},key=f'partial_profile_{canonical_id}')
+            draw_chart(chart,width='stretch',config={'displayModeBar':False},key=f'partial_profile_{canonical_id}')
             st.caption('Available measurements only. Positional comparisons need a larger supporting sample.')
         else:
             st.markdown("<div class='profile-section-head'>Player record</div>",unsafe_allow_html=True)
             match=match_profile_figure(canonical_id)
-            if match is not None:st.plotly_chart(match,width='stretch',config={'displayModeBar':False},key=f'partial_matches_{canonical_id}')
+            if match is not None:draw_chart(match,width='stretch',config={'displayModeBar':False},key=f'partial_matches_{canonical_id}')
             else:
                 published=sql('''SELECT match_title, competition, role, event, source_url FROM official_match_evidence
                                  WHERE canonical_id=? ORDER BY published_date DESC LIMIT 3''',(canonical_id,))
@@ -1818,16 +1841,24 @@ def render_player_canvas(canonical_id: str) -> None:
         chart = figure(canonical_id)
         if chart:
             chart.update_layout(height=650)
-            st.plotly_chart(chart, width="stretch", config={"displayModeBar": True}, key=f"canvas_focus_plot_{focus}_{canonical_id}")
+            draw_chart(chart, width="stretch", config={"displayModeBar": True}, key=f"canvas_focus_plot_{focus}_{canonical_id}")
             st.caption(note)
         else:
             st.markdown("<div class='profile-empty'>There is not enough recorded evidence to render this view yet.</div>", unsafe_allow_html=True)
         return
 
     st.markdown("<div class='profile-section-head'>Scouting analysis board</div>", unsafe_allow_html=True)
+    ordered = sorted(supported.items(), key=lambda pair: pair[1], reverse=True)
+    top, low = ordered[0], ordered[-1]
+    above = sum(v >= 50 for v in supported.values())
+    st.markdown(
+        f"<div class='readout'><span class='key'>Positional model</span>"
+        f"<span>Highest index <b>{esc(top[0])}</b> <span class='index'>{top[1]:.0f}</span></span>"
+        f"<span>Lowest index <b>{esc(low[0])}</b> <b>{low[1]:.0f}</b></span>"
+        f"<span><b>{above} of {len(ordered)}</b> at or above 50 · based on ratings</span></div>", unsafe_allow_html=True)
     main, side = st.columns([1.62, 1], gap="medium")
     with main:
-        with st.container(border=True):
+        with st.container(border=True, key="fingerprint_panel"):
             header, action = st.columns([4, 1])
             header.markdown("<div class='profile-section-head'>Profile fingerprint</div>", unsafe_allow_html=True)
             if action.button("Expand", key=f"canvas_open_fingerprint_{canonical_id}"):
@@ -1835,11 +1866,12 @@ def render_player_canvas(canonical_id: str) -> None:
                 st.rerun()
             chart = profile_fingerprint_figure(canonical_id)
             if chart:
-                chart.update_layout(height=250, margin=dict(l=8, r=8, t=6, b=48))
-                st.plotly_chart(chart, width="stretch", config={"displayModeBar": False}, key=f"canvas_fingerprint_{canonical_id}")
+                chart.update_layout(height=250, margin=dict(l=32, r=22, t=15, b=48))
+                draw_chart(chart, width="stretch", config={"displayModeBar": False}, key=f"canvas_fingerprint_{canonical_id}")
+                st.caption("Blue = player · Grey = up to 150 peers · Dotted line = 50. These are model estimates, not match statistics.")
             else:
                 st.markdown("<div class='profile-empty'>Not enough evidence for a positional fingerprint yet.</div>", unsafe_allow_html=True)
-        with st.container(border=True):
+        with st.container(border=True, key="mobility_panel"):
             header, action = st.columns([4, 1])
             header.markdown("<div class='profile-section-head'>Position mobility</div>", unsafe_allow_html=True)
             if action.button("Expand", key=f"canvas_open_Position mobility_{canonical_id}"):
@@ -1847,13 +1879,13 @@ def render_player_canvas(canonical_id: str) -> None:
                 st.rerun()
             chart = position_versatility_figure(canonical_id)
             if chart:
-                chart.update_layout(height=160, margin=dict(l=18, r=12, t=5, b=28))
-                st.plotly_chart(chart, width="stretch", config={"displayModeBar": False}, key=f"canvas_Position mobility_{canonical_id}")
+                chart.update_layout(height=190, margin=dict(l=38, r=18, t=14, b=32))
+                draw_chart(chart, width="stretch", config={"displayModeBar": False}, key=f"canvas_Position mobility_{canonical_id}")
             else:
                 st.caption("Not enough supporting evidence yet.")
     with side:
         for name in ("Role pathways", "Peer context"):
-            with st.container(border=True):
+            with st.container(border=True, key="panel_"+name.replace(" ","_")):
                 header, action = st.columns([4, 1])
                 header.markdown(f"<div class='profile-section-head'>{esc(name)}</div>", unsafe_allow_html=True)
                 if action.button("Expand", key=f"canvas_open_{name}_{canonical_id}"):
@@ -1861,8 +1893,17 @@ def render_player_canvas(canonical_id: str) -> None:
                     st.rerun()
                 chart = charts[name][0](canonical_id)
                 if chart:
-                    chart.update_layout(height=195, margin=dict(l=8, r=8, t=5, b=30))
-                    st.plotly_chart(chart, width="stretch", config={"displayModeBar": False}, key=f"canvas_{name}_{canonical_id}")
+                    chart.update_layout(height=216, margin=dict(l=8, r=14, t=10, b=36))
+                    if name == "Role pathways":
+                        chart.update_yaxes(tickmode="array", tickvals=list(chart.data[0].y),
+                            ticktext=[v.replace(" · in possession", " · IN").replace(" · out of possession", " · OUT") for v in chart.data[0].y],
+                            automargin=True)
+                        chart.update_xaxes(automargin=True, tickangle=-32)
+                    draw_chart(chart, width="stretch", config={"displayModeBar": False}, key=f"canvas_{name}_{canonical_id}")
+                    if name == "Role pathways":
+                        st.caption("IN = with the ball · OUT = without the ball. Darker cells show higher indices. Blank cells have no shared measure.")
+                    elif name == "Peer context":
+                        st.caption("Blue marks this player. Grey dots are peer profiles. Dashed lines mark 50.")
                 else:
                     st.caption("Not enough supporting evidence yet.")
 
@@ -1915,17 +1956,31 @@ def position_versatility_figure(canonical_id: str) -> go.Figure | None:
                         "primary": lane == current_lane})
     if not records:
         return None
-    frame = pd.DataFrame(records)
+    frame = pd.DataFrame(records).sort_values("primary")
     fig = go.Figure()
     fig.add_hline(y=50, line=dict(color="#C9D8E6", dash="dot", width=1))
     fig.add_vline(x=50, line=dict(color="#C9D8E6", dash="dot", width=1))
-    fig.add_trace(go.Scatter(x=frame.defensive, y=frame.possession, mode="markers+text", text=frame.lane,
-        textposition="top center", marker=dict(size=frame.coverage * 22 + 10, color=[BURGUNDY if value else "#69968F" for value in frame.primary],
+    fig.add_trace(go.Scatter(x=frame.defensive, y=frame.possession, mode="markers", text=frame.lane, cliponaxis=False,
+        marker=dict(size=frame.coverage * 14 + 9, color=[BURGUNDY if value else "#69968F" for value in frame.primary],
         line=dict(color="white", width=2)), hovertemplate="<b>%{text}</b><br>Defensive suitability: %{x:.0f}<br>In-possession suitability: %{y:.0f}<extra></extra>"))
     fig.update_layout(height=310, margin=dict(l=28,r=18,t=22,b=35), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
         xaxis=dict(range=[0,100], title="Defensive suitability", gridcolor="#DCE6F0", zeroline=False),
         yaxis=dict(range=[0,100], title="In-possession suitability", gridcolor="#DCE6F0", zeroline=False), showlegend=False,
         annotations=[])
+    # Offset labels, keeping marker coordinates on their original 0–100 axes.
+    placed = []
+    for pt in frame.sort_values("primary", ascending=False).itertuples():
+        x,y = pt.defensive,pt.possession
+        for dx,dy in [(0,22),(55,22),(-55,22),(0,-23),(50,-12),(-50,-12),(72,4),(-72,4),(8,46),(62,46),(-62,46)]:
+            tx,ty=x+dx/3,y+dy/1.4
+            if 0<=tx<=100 and 0<=ty<=100 and all(abs(tx-a)>16 or abs(ty-b)>14 for a,b in placed):
+                break
+        placed.append((tx,ty))
+        fig.add_annotation(x=x,y=y,text=pt.lane,ax=dx,ay=-dy,arrowhead=0,arrowwidth=1,
+            arrowcolor="#91A8B9",bgcolor="rgba(255,255,255,.94)",borderpad=1,
+            font=dict(size=11,color=BURGUNDY if pt.primary else NAVY))
+    fig.update_xaxes(range=[-5,105], tickvals=[0,25,50,75,100])
+    fig.update_yaxes(range=[-8,108], tickvals=[0,50,100])
     return fig
 
 
@@ -1939,14 +1994,15 @@ def role_phase_ranking_figure(fits: pd.DataFrame, phase: str, selected_role: str
         accent = BURGUNDY if row.role == selected_role else "#7C9D98"
         fig.add_shape(type="line", x0=0, x1=float(row.score), y0=str(row.role), y1=str(row.role), line=dict(color="rgba(124,157,152,.34)", width=3))
         fig.add_trace(go.Scatter(
-            x=[float(row.score)], y=[str(row.role)], mode="markers",
+            x=[float(row.score)], y=[str(row.role)], mode="markers+text", texttemplate="<b>%{x:.0f}</b>",
+            textposition="middle right" if row.score < 88 else "middle left", cliponaxis=False,
             marker=dict(size=14 if row.role == selected_role else 10, color=accent, line=dict(color="white", width=1.5)),
             customdata=[(int(row.known), int(row.required), float(row.coverage) * 100)],
             hovertemplate=f"<b>{esc(row.role)}</b><br>Calculated role fit: %{{x:.0f}}<br>Evidence: %{{customdata[0]}} of %{{customdata[1]}} requirements<extra></extra>",
             showlegend=False,
         ))
     fig.update_layout(height=max(240, len(rows) * 43 + 70), margin=dict(l=8,r=14,t=12,b=32), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-        xaxis=dict(range=[0,100], title="Calculated role fit", gridcolor="#DCE6F0", zeroline=False),
+        xaxis=dict(range=[-3,103], tickvals=[0,25,50,75,100], title="Calculated role fit", gridcolor="#DCE6F0", zeroline=False),
         yaxis=dict(tickfont=dict(size=11,color=NAVY), gridcolor="rgba(0,0,0,0)"))
     return fig
 
@@ -1964,13 +2020,14 @@ def role_requirement_evidence_figure(canonical_id: str, role_row: pd.Series) -> 
     fig = go.Figure()
     fig.add_vline(x=50, line=dict(color="rgba(104,119,131,.55)", dash="dot", width=1.2), annotation_text="Peer midpoint", annotation_position="top", annotation_font=dict(size=10,color=MUTED))
     fig.add_trace(go.Scatter(
-        x=values, y=names, mode="markers",
-        marker=dict(size=12, color=[BURGUNDY if core else "#5F8D87" for core in is_core], line=dict(color="white", width=1.5)),
+        x=values, y=names, mode="markers+text", texttemplate=["&lt;1" if 0 < v < 1 else "<b>%{x:.0f}</b>" for v in values],
+        textposition=["middle right" if v<88 else "middle left" for v in values], cliponaxis=False,
+        marker=dict(size=12, color=[BURGUNDY if core else "#08786F" for core in is_core], line=dict(color="white", width=1.5)),
         text=[f"<b>{esc(name)}</b><br>Player peer percentile: {value:.0f}<br>{'Core requirement' if core else 'Supporting requirement'}" for name, value, core in observed],
         hovertemplate="%{text}<extra></extra>", showlegend=False,
     ))
     fig.update_layout(height=max(255, len(names) * 37 + 75), margin=dict(l=12,r=12,t=35,b=24), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-        xaxis=dict(range=[0,100], title="Peer percentile", gridcolor="#DCE6F0", zeroline=False),
+        xaxis=dict(range=[-3,103], tickvals=[0,25,50,75,100], title="Peer percentile", gridcolor="#DCE6F0", zeroline=False),
         yaxis=dict(autorange="reversed", tickfont=dict(size=11,color=NAVY), gridcolor="rgba(0,0,0,0)"))
     return fig
 
@@ -1993,15 +2050,15 @@ def render_role_fit(canonical_id: str, profile_key: str | None = None, detailed:
         st.markdown("<div class='section-note'>Role outcomes for the selected phase</div>", unsafe_allow_html=True)
         ranking = role_phase_ranking_figure(fits, phase, selected_role)
         if ranking:
-            st.plotly_chart(ranking, width="stretch", config={"displayModeBar": False}, key=f"role_rank_{'detail' if detailed else 'overview'}_{canonical_id}")
+            draw_chart(ranking, width="stretch", config={"displayModeBar": False}, key=f"role_rank_{'detail' if detailed else 'overview'}_{canonical_id}")
     with evidence_col:
         st.markdown(f"<div class='section-note'>Why this role · {esc(selected_role)}</div>", unsafe_allow_html=True)
         evidence = role_requirement_evidence_figure(canonical_id, selected_row)
         if evidence:
-            st.plotly_chart(evidence, width="stretch", config={"displayModeBar": False}, key=f"role_evidence_{'detail' if detailed else 'overview'}_{canonical_id}")
+            draw_chart(evidence, width="stretch", config={"displayModeBar": False}, key=f"role_evidence_{'detail' if detailed else 'overview'}_{canonical_id}")
         else:
             st.markdown("<div class='profile-empty'>There is not enough recorded role evidence for this drill-down.</div>", unsafe_allow_html=True)
-    st.caption("Role suitability uses 78% weighted geometric mean and 22% lowest core requirement, from positional peer percentiles. Red points mark core requirements; green points mark supporting requirements. Coverage is shown separately; this is not an overall talent grade.")
+    st.caption("Role suitability uses 78% weighted geometric mean and 22% lowest core requirement, from positional peer percentiles. Blue marks core requirements and teal marks supporting requirements. Coverage is shown separately; this is not an overall talent grade.")
 
 
 def attr_rows_html(frame: pd.DataFrame) -> str:
@@ -2172,6 +2229,34 @@ for filter_key in list(st.session_state):
     if filter_key.startswith(("directory_category_check_", "directory_search_", "directory_region_", "directory_u18_", "directory_u19_", "directory_u21_", "directory_academy_")):
         st.session_state[filter_key] = st.session_state[filter_key]
 
+st.markdown("""<style>
+[data-testid="stVerticalBlockBorderWrapper"], [data-testid="stVerticalBlock"][style*="border: 1px"] {
+    background:#fff; border-color:#d9e4eb!important; border-radius:14px!important;
+}
+[class*="st-key-detail_"],[class*="st-key-roster_card_"],.st-key-fingerprint_panel,.st-key-mobility_panel,.st-key-panel_Role_pathways,.st-key-panel_Peer_context {
+    background:white!important; border:1px solid #d9e4eb!important; border-radius:14px!important;
+    box-shadow:0 3px 10px #11283f04;
+}
+.st-key-app_top_nav {box-shadow:0 2px 8px #16344c06}
+.st-key-app_top_nav .stButton button p {font-weight:600; color:#34516a}
+.st-key-app_top_nav .stButton button[kind="primary"] p {color:#066b64; font-weight:750}
+[data-testid="stCaptionContainer"],[data-testid="stCaptionContainer"] p,[data-testid="stCaptionContainer"] span {opacity:1!important;color:#435d70!important; font-size:.85rem!important; line-height:1.48}
+[data-testid="stTabs"] button p {font-weight:600}
+.profile-section-head {font-size:1.06rem;letter-spacing:-.015em}
+.profile-player-name {font-weight:800;font-size:1.62rem}
+.profile-chip {font-size:.81rem; font-weight:600}
+.profile-chip.position {background:#ddf3ee; color:#07685f}
+.comparison-person,.profile-hero {box-shadow:0 3px 12px #122d4306}
+.comparison-person .comparison-fit {font-size:1.5rem;letter-spacing:-.03em}
+.comparison-person .comparison-note,.comparison-person .comparison-sub {font-size:.85rem}
+.readout {display:flex;align-items:center;gap:.45rem 1.1rem;flex-wrap:wrap;
+    color:#344e63;font-size:.91rem;line-height:1.5;padding:.52rem .8rem;border-left:3px solid #08786f;background:#e4f2ef;border-radius:0 8px 8px 0}
+.readout b {font-weight:700;color:#143d63}
+.readout .index {font-weight:750;color:#086760}
+.readout .key {font-size:.76rem;text-transform:uppercase;letter-spacing:.055em;font-weight:700;color:#536a7e}
+.st-key-directory_workspace .directory-filter-label,.st-key-directory_workspace .directory-stat small {font-size:.8rem}
+@media(max-width:700px){.readout{font-size:.81rem;gap:.28rem .7rem}}
+</style>""",unsafe_allow_html=True)
 with st.container(key="app_top_nav"):
     nav_cols = st.columns([2.25, 1.12, .86, .72, .92])
     with nav_cols[0]:
@@ -2270,69 +2355,69 @@ if page == "Academy Directory":
     [data-testid="stToolbar"], [data-testid="stDecoration"] {display:none !important;}
     .block-container {max-width:none !important; padding:0 1.35rem 1.1rem !important;}
     .st-key-app_top_nav {margin:0 -1.35rem .15rem;padding:.42rem 1.7rem .25rem;}
-    .st-key-directory_top_nav {border-bottom:1px solid #DDD8CF; margin:0 -1.35rem; padding:.42rem 1.7rem .25rem; background:rgba(250,249,246,.98);}
+    .st-key-directory_top_nav {border-bottom:1px solid #D9E4EB; margin:0 -1.35rem; padding:.42rem 1.7rem .25rem; background:rgba(250,249,246,.98);}
     .st-key-directory_top_nav [data-testid="stHorizontalBlock"] {align-items:center;}
-    .directory-brand {display:flex;align-items:center;gap:11px;font-size:1.08rem;font-weight:950;color:#1F3446;white-space:nowrap;}
+    .directory-brand {display:flex;align-items:center;gap:11px;font-size:1.08rem;font-weight:950;color:#162F49;white-space:nowrap;}
     .st-key-directory_top_nav .stButton>button {border:0 !important;border-radius:0 !important;background:transparent !important;min-height:2.55rem;font-size:.84rem !important;padding:.25rem .35rem !important;}
-    .st-key-directory_top_nav .stButton>button:hover {color:#A8793F !important;}
-    .st-key-directory_top_nav button[kind="primary"] {color:#1F3446 !important;border-bottom:4px solid #A8793F !important;}
+    .st-key-directory_top_nav .stButton>button:hover {color:#08786F !important;}
+    .st-key-directory_top_nav button[kind="primary"] {color:#162F49 !important;border-bottom:4px solid #08786F !important;}
     .directory-title-row {display:flex;align-items:flex-end;justify-content:space-between;gap:24px;padding:1.05rem .45rem .9rem;}
-    .directory-kicker {font-size:.68rem;letter-spacing:.13em;text-transform:uppercase;font-weight:950;color:#A8793F;}
+    .directory-kicker {font-size:.68rem;letter-spacing:.13em;text-transform:uppercase;font-weight:950;color:#08786F;}
     .directory-title-line {display:flex;align-items:center;gap:22px;margin-top:.15rem;}
-    .directory-title-main {margin:0;color:#1F3446;font-size:2rem;letter-spacing:-.045em;line-height:1;font-weight:950;white-space:nowrap;}
-    .directory-title-line span {border-left:1px solid #C9C0B3;padding-left:20px;color:#687783;font-size:.82rem;}
+    .directory-title-main {margin:0;color:#162F49;font-size:2rem;letter-spacing:-.045em;line-height:1;font-weight:950;white-space:nowrap;}
+    .directory-title-line span {border-left:1px solid #C9C0B3;padding-left:20px;color:#50667A;font-size:.82rem;}
     .directory-stats {display:flex;align-items:center;justify-content:flex-end;gap:0;}
     .directory-stat {min-width:92px;text-align:center;padding:0 16px;border-left:1px solid #C9C0B3;}
     .directory-stat.coverage {display:flex;align-items:center;gap:8px;text-align:left;min-width:150px;}
-    .directory-pin {font-size:1.55rem;color:#A8793F;line-height:1;}
-    .directory-stat b {display:block;color:#1F3446;font-size:1.28rem;line-height:1;font-weight:950;}
-    .directory-stat small {display:block;color:#687783;font-size:.68rem;margin-top:5px;}
+    .directory-pin {font-size:1.55rem;color:#08786F;line-height:1;}
+    .directory-stat b {display:block;color:#162F49;font-size:1.28rem;line-height:1;font-weight:950;}
+    .directory-stat small {display:block;color:#50667A;font-size:.68rem;margin-top:5px;}
     .directory-stat.coverage b {font-size:.88rem;line-height:1.05;}
-    .st-key-directory_workspace {border:1px solid #DDD8CF;border-radius:13px;overflow:hidden;background:#FAF9F6;box-shadow:0 8px 28px rgba(31,52,70,.055);}
+    .st-key-directory_workspace {border:1px solid #D9E4EB;border-radius:13px;overflow:hidden;background:#FFFFFF;box-shadow:0 8px 28px rgba(31,52,70,.055);}
     .st-key-directory_workspace > div[data-testid="stHorizontalBlock"] {gap:0 !important;align-items:stretch;}
-    .st-key-directory_filters {padding:12px 13px 0;background:#FAF9F6;border-right:1px solid #DDD8CF;min-height:755px;}
+    .st-key-directory_filters {padding:12px 13px 0;background:#FFFFFF;border-right:1px solid #D9E4EB;min-height:755px;}
     .st-key-directory_filters [data-testid="stTextInputRootElement"] {min-height:2.45rem;border:1px solid #C9C0B3 !important;border-radius:7px !important;background:#F7F4EE !important;box-shadow:0 0 0 1px rgba(169,151,128,.12) !important;padding:0 .6rem;}
     .st-key-directory_filters .react-aria-ComboBox [role="group"] {min-height:2.25rem;border:1px solid #C9C0B3 !important;border-radius:7px !important;background:#F7F4EE !important;box-shadow:0 0 0 1px rgba(169,151,128,.12) !important;padding:0 .45rem;}
-    .directory-filter-title {display:flex;justify-content:space-between;align-items:center;margin:.1rem 0 .45rem;color:#1F3446;font-size:.95rem;font-weight:950;}
-    .directory-filter-title a {font-size:.7rem;color:#A8793F;text-decoration:none;}
-    .directory-filter-label {font-size:.7rem;color:#1F3446;font-weight:900;margin:.42rem 0 .2rem;}
-    .st-key-directory_filters label p {font-size:.68rem !important;font-weight:780 !important;color:#1F3446 !important;}
+    .directory-filter-title {display:flex;justify-content:space-between;align-items:center;margin:.1rem 0 .45rem;color:#162F49;font-size:.95rem;font-weight:950;}
+    .directory-filter-title a {font-size:.7rem;color:#08786F;text-decoration:none;}
+    .directory-filter-label {font-size:.7rem;color:#162F49;font-weight:900;margin:.42rem 0 .2rem;}
+    .st-key-directory_filters label p {font-size:.68rem !important;font-weight:780 !important;color:#162F49 !important;}
     .st-key-directory_filters [data-testid="stCheckbox"] {margin-top:-.25rem;}
-    .st-key-directory_list {margin:10px -13px 0;border-top:1px solid #DDD8CF;padding:11px 10px 0;background:#FAF9F6;}
-    .directory-list-head {display:flex;justify-content:space-between;align-items:center;padding:0 5px 7px;color:#0B1F3A;font-weight:950;font-size:.86rem;}
+    .st-key-directory_list {margin:10px -13px 0;border-top:1px solid #D9E4EB;padding:11px 10px 0;background:#FFFFFF;}
+    .directory-list-head {display:flex;justify-content:space-between;align-items:center;padding:0 5px 7px;color:#162F49;font-weight:950;font-size:.86rem;}
     .directory-list-head span {font-size:.66rem;font-weight:700;color:#475569;}
     .st-key-directory_list [data-testid="stVerticalBlockBorderWrapper"] {border:0 !important;border-radius:0 !important;}
     .st-key-directory_list .stButton>button {text-align:left !important;justify-content:flex-start !important;border:0 !important;border-bottom:1px solid #E5DED4 !important;border-radius:0 !important;min-height:3.55rem;padding:.42rem .35rem !important;font-size:.72rem !important;}
-    .dir-list-logo {width:34px;height:34px;border-radius:7px;background:#FAF9F6;display:flex;align-items:center;justify-content:center;}
+    .dir-list-logo {width:34px;height:34px;border-radius:7px;background:#FFFFFF;display:flex;align-items:center;justify-content:center;}
     .dir-list-logo img {max-width:29px;max-height:29px;object-fit:contain;}.dir-list-logo .club-logo-fallback{font-size:.55rem;}
-    .st-key-directory_map {background:#EAF0EF;min-height:755px;border-right:1px solid #DDD8CF;}
+    .st-key-directory_map {background:#EAF0EF;min-height:755px;border-right:1px solid #D9E4EB;}
     .st-key-directory_map [data-testid="stPlotlyChart"] {margin:0 !important;}
     .st-key-directory_map .js-plotly-plot {height:755px !important;}
-    .st-key-directory_details {padding:19px 18px 16px;background:#FAF9F6;min-height:755px;}
+    .st-key-directory_details {padding:19px 18px 16px;background:#FFFFFF;min-height:755px;}
     .directory-detail-head {display:flex;align-items:center;gap:14px;padding:3px 0 12px;}
-    .directory-detail-logo {width:64px;height:64px;border-radius:14px;border:1px solid #DDD8CF;display:flex;align-items:center;justify-content:center;background:#F7F4EE;flex:0 0 auto;}
+    .directory-detail-logo {width:64px;height:64px;border-radius:14px;border:1px solid #D9E4EB;display:flex;align-items:center;justify-content:center;background:#F7F4EE;flex:0 0 auto;}
     .directory-detail-logo img {max-width:52px;max-height:52px;object-fit:contain;}.directory-detail-logo .club-logo-fallback{font-size:.7rem;}
-    .directory-detail-name {font-size:1.36rem;line-height:1.02;font-weight:950;color:#0B1F3A;letter-spacing:-.025em;}
+    .directory-detail-name {font-size:1.36rem;line-height:1.02;font-weight:950;color:#162F49;letter-spacing:-.025em;}
     .directory-detail-region {font-size:.73rem;color:#415A77;margin-top:7px;}
-    .directory-tabs {display:grid;grid-template-columns:1fr 1.15fr .8fr;border-bottom:1px solid #DDD8CF;margin:4px -18px 13px;}
-    .directory-tab {text-align:center;font-size:.72rem;color:#0B1F3A;font-weight:820;padding:.72rem .1rem;}
-    .directory-tab.active {border-bottom:3px solid #A8793F;}
+    .directory-tabs {display:grid;grid-template-columns:1fr 1.15fr .8fr;border-bottom:1px solid #D9E4EB;margin:4px -18px 13px;}
+    .directory-tab {text-align:center;font-size:.72rem;color:#162F49;font-weight:820;padding:.72rem .1rem;}
+    .directory-tab.active {border-bottom:3px solid #08786F;}
     .directory-overview {font-size:.76rem;line-height:1.45;color:#334B68;margin:0 0 12px;}
     .directory-fact-grid {display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:15px;}
-    .directory-fact {border:1px solid #DDD8CF;border-radius:9px;padding:10px 9px;min-height:88px;background:#F5F1EA;}
-    .directory-fact i {font-style:normal;color:#A8793F;font-size:1.05rem;}.directory-fact span{display:block;color:#687783;font-size:.62rem;margin-top:5px;}.directory-fact b{display:block;color:#1F3446;font-size:.78rem;line-height:1.15;margin-top:4px;}
-    .directory-section-title {font-size:.91rem;color:#0B1F3A;font-weight:950;margin:15px 0 8px;}
-    .directory-squad-card {border:1px solid #DDD8CF;border-radius:9px;background:linear-gradient(90deg,#FAF9F6,#F1ECE4);padding:10px 12px;display:flex;align-items:center;justify-content:space-between;}
-    .directory-squad-card b {font-size:.78rem;color:#0B1F3A;}.directory-squad-card span {font-size:.68rem;color:#536B83;}.directory-squad-total{text-align:center;border-left:1px solid #CCD5DE;padding-left:22px}.directory-squad-total strong{display:block;font-size:1.25rem;color:#0B1F3A;}
-    .directory-breakdown {display:grid;grid-template-columns:repeat(4,1fr);border:1px solid #DDD8CF;border-radius:9px;padding:9px 0;margin-top:8px;background:#F5F1EA;}
-    .directory-breakdown div{text-align:center;border-right:1px solid #DCE4EC;font-size:.64rem;color:#415A77}.directory-breakdown div:last-child{border-right:0}.directory-breakdown b{display:block;color:#0B1F3A;font-size:1rem;margin-top:3px;}
-    .st-key-directory_details .stRadio [role="radiogroup"] {justify-content:flex-end;background:#F1ECE4;border:1px solid #DDD8CF;border-radius:999px;padding:2px;gap:0;}
-    .st-key-directory_details .stRadio label {padding:.25rem .75rem;border-radius:999px;}.st-key-directory_details .stRadio label:has(input:checked){background:#A8793F;}.st-key-directory_details .stRadio label:has(input:checked) p{color:white !important;}
-    .st-key-directory_details .stButton>button {margin-top:13px;border:1px solid #A8793F !important;color:#805A2E !important;background:#FAF9F6 !important;}
-    .directory-brand,.directory-title-main,.directory-stat b,.directory-filter-title,.directory-filter-label,.directory-list-head,.directory-detail-name,.directory-tab,.directory-fact b,.directory-section-title,.directory-squad-card b,.directory-breakdown b {color:#1F3446 !important;}
-    .directory-kicker,.directory-pin {color:#A8793F !important;}
-    .directory-title-line span,.directory-stat small,.directory-detail-region,.directory-overview,.directory-fact span,.directory-squad-card span,.directory-breakdown div {color:#687783 !important;}
-    @media(max-width:1100px){.directory-title-row{align-items:flex-start;flex-direction:column}.directory-stats{width:100%;justify-content:flex-start}.directory-stat{min-width:78px}.st-key-directory_workspace>div[data-testid="stHorizontalBlock"]{flex-direction:column}.st-key-directory_filters,.st-key-directory_map,.st-key-directory_details{min-height:auto;border-right:0;border-bottom:1px solid #DDD8CF}.st-key-directory_map .js-plotly-plot{height:620px !important;}}
+    .directory-fact {border:1px solid #D9E4EB;border-radius:9px;padding:10px 9px;min-height:88px;background:#F5F1EA;}
+    .directory-fact i {font-style:normal;color:#08786F;font-size:1.05rem;}.directory-fact span{display:block;color:#50667A;font-size:.62rem;margin-top:5px;}.directory-fact b{display:block;color:#162F49;font-size:.78rem;line-height:1.15;margin-top:4px;}
+    .directory-section-title {font-size:.91rem;color:#162F49;font-weight:950;margin:15px 0 8px;}
+    .directory-squad-card {border:1px solid #D9E4EB;border-radius:9px;background:linear-gradient(90deg,#FFFFFF,#F1ECE4);padding:10px 12px;display:flex;align-items:center;justify-content:space-between;}
+    .directory-squad-card b {font-size:.78rem;color:#162F49;}.directory-squad-card span {font-size:.68rem;color:#536B83;}.directory-squad-total{text-align:center;border-left:1px solid #CCD5DE;padding-left:22px}.directory-squad-total strong{display:block;font-size:1.25rem;color:#162F49;}
+    .directory-breakdown {display:grid;grid-template-columns:repeat(4,1fr);border:1px solid #D9E4EB;border-radius:9px;padding:9px 0;margin-top:8px;background:#F5F1EA;}
+    .directory-breakdown div{text-align:center;border-right:1px solid #DCE4EC;font-size:.64rem;color:#415A77}.directory-breakdown div:last-child{border-right:0}.directory-breakdown b{display:block;color:#162F49;font-size:1rem;margin-top:3px;}
+    .st-key-directory_details .stRadio [role="radiogroup"] {justify-content:flex-end;background:#F1ECE4;border:1px solid #D9E4EB;border-radius:999px;padding:2px;gap:0;}
+    .st-key-directory_details .stRadio label {padding:.25rem .75rem;border-radius:999px;}.st-key-directory_details .stRadio label:has(input:checked){background:#08786F;}.st-key-directory_details .stRadio label:has(input:checked) p{color:white !important;}
+    .st-key-directory_details .stButton>button {margin-top:13px;border:1px solid #08786F !important;color:#805A2E !important;background:#FFFFFF !important;}
+    .directory-brand,.directory-title-main,.directory-stat b,.directory-filter-title,.directory-filter-label,.directory-list-head,.directory-detail-name,.directory-tab,.directory-fact b,.directory-section-title,.directory-squad-card b,.directory-breakdown b {color:#162F49 !important;}
+    .directory-kicker,.directory-pin {color:#08786F !important;}
+    .directory-title-line span,.directory-stat small,.directory-detail-region,.directory-overview,.directory-fact span,.directory-squad-card span,.directory-breakdown div {color:#50667A !important;}
+    @media(max-width:1100px){.directory-title-row{align-items:flex-start;flex-direction:column}.directory-stats{width:100%;justify-content:flex-start}.directory-stat{min-width:78px}.st-key-directory_workspace>div[data-testid="stHorizontalBlock"]{flex-direction:column}.st-key-directory_filters,.st-key-directory_map,.st-key-directory_details{min-height:auto;border-right:0;border-bottom:1px solid #D9E4EB}.st-key-directory_map .js-plotly-plot{height:620px !important;}}
     </style>
     """, unsafe_allow_html=True)
     st.markdown(f"""
@@ -2357,7 +2442,7 @@ if page == "Academy Directory":
     """, unsafe_allow_html=True)
 
     st.markdown(
-        f"<div class='directory-title-row'><div><div class='directory-kicker'>03 Regional scouting</div>"
+        f"<div class='directory-title-row'><div><div class='directory-kicker'>Regional scouting</div>"
         f"<div class='directory-title-line'><div class='directory-title-main'>Academy Directory</div><span>Geographic intelligence for England's player pathway.</span></div></div>"
         f"<div class='directory-stats'><div class='directory-stat coverage'><div class='directory-pin'>●</div><b>England<br>Coverage</b></div>"
         f"<div class='directory-stat'><b>{len(regions)}</b><small>Regions</small></div>"
@@ -2423,7 +2508,7 @@ if page == "Academy Directory":
                 shown = shown.sort_values("club")
 
                 with st.container(key="directory_list"):
-                    st.markdown(f"<div class='directory-list-head'>Academies ({len(shown)})<span>Sort: Relevance⌄</span></div>", unsafe_allow_html=True)
+                    st.markdown(f"<div class='directory-list-head'>Academies ({len(shown)})<span>A–Z</span></div>", unsafe_allow_html=True)
                     with st.container(height=420, border=True):
                         for _, item in shown.iterrows():
                             selected = st.session_state.get("directory_selected_v3") == item.club
@@ -2457,7 +2542,7 @@ if page == "Academy Directory":
                     mode="lines", fill="toself", fillcolor="rgba(234,241,248,.96)",
                     line=dict(color="#A9C0D6", width=1.05), hoverinfo="skip", showlegend=False, name=name,
                 ))
-        category_colors = {"Category 1":"#D71920", "Category 2":"#0057B8", "Category 3":"#4169A8", "Category 4":"#92A9BF"}
+        category_colors = {"Category 1":"#08786F", "Category 2":"#245CBB", "Category 3":"#975017", "Category 4":"#8044AC"}
         mapped = shown.dropna(subset=["lat", "lon"]).copy()
         # Place each regional label at a point inside its real boundary.
         region_anchors = {"North East": (-1.9, 55.0), "North West": (-2.7, 53.95),
@@ -2473,14 +2558,14 @@ if page == "Academy Directory":
             region_text = [f"{name}<br>{count} academies" for name, lon, lat, count in label_positions]
             fig.add_trace(go.Scattermap(
                 lon=[v[1] for v in label_positions], lat=[v[2] for v in label_positions], mode="text",
-                text=region_text, textfont=dict(size=9, color="#355C85"), hoverinfo="skip", showlegend=False,
+                text=region_text, textfont=dict(size=9, color="#233F57"), hoverinfo="skip", showlegend=False,
             ))
         chosen_map = mapped[mapped.club == st.session_state.get("directory_selected_v3")]
         if not chosen_map.empty:
             point = chosen_map.iloc[0]
             fig.add_trace(go.Scattermap(
                 lon=[point.lon], lat=[point.lat], mode="markers+text", text=[point.club], textposition="bottom center",
-                textfont=dict(size=10, color=NAVY), marker=dict(size=27, color="#D71920", opacity=.30),
+                textfont=dict(size=10, color=NAVY), marker=dict(size=27, color="#08786F", opacity=.30),
                 hoverinfo="skip", showlegend=False,
             ))
         # Exact coincident locations share a marker; the detail panel exposes all clubs there.
@@ -2495,7 +2580,7 @@ if page == "Academy Directory":
                 name=f"{category_name} ({len(group)})")
             fig.add_trace(go.Scattermap(
                 lon=[p[1] for p in points], lat=[p[0] for p in points],
-                marker=dict(size=[17 if len(p[2]) > 1 else 9 for p in points], color=category_colors.get(category_name, "#A9B5BD"), opacity=.82),
+                marker=dict(size=[17 if len(p[2]) > 1 else 11 for p in points], color=category_colors.get(category_name, "#A9B5BD"), opacity=.91),
                 **common,
             ))
         if regions or not mapped.empty:
@@ -2504,11 +2589,11 @@ if page == "Academy Directory":
                 map=dict(style="open-street-map", center=dict(lat=52.65, lon=-1.55), zoom=5.4),
                 legend=dict(
                     title=dict(text="<b>Academy Category</b>"), orientation="v", y=.985, yanchor="top", x=.985, xanchor="right",
-                    bgcolor="rgba(255,255,255,.94)", bordercolor="#D5E0EC", borderwidth=1, font=dict(size=10, color=NAVY),
+                    bgcolor="rgba(255,255,255,.94)", bordercolor="#D9E4EB", borderwidth=1, font=dict(size=10, color=NAVY),
                 ),
                 clickmode="event+select", uirevision="directory_regional_map_v4",
             )
-            event = st.plotly_chart(
+            event = draw_chart(
                 fig, width="stretch", config={"displayModeBar": False, "displaylogo": False},
                 key="directory_map_regional_v4", on_select="rerun", selection_mode="points",
             )
@@ -2602,21 +2687,21 @@ elif page == "Club Profile":
     meta = CLUBS[CLUBS.club == club].iloc[0]
     st.markdown("""<style>
     .squad-heading {font-size:1.15rem;font-weight:850;color:#243447;margin:1rem 0 .5rem;}
-    .squad-unit-head {display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #DDD8CF;padding:.35rem .1rem .5rem;margin:.9rem 0 .55rem;color:#1F3446;font-size:.84rem;font-weight:900;}
+    .squad-unit-head {display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #D9E4EB;padding:.35rem .1rem .5rem;margin:.9rem 0 .55rem;color:#162F49;font-size:.84rem;font-weight:900;}
     .squad-unit-head span {display:inline-flex;align-items:center;justify-content:center;min-width:25px;height:25px;border-radius:999px;background:#EDF2F1;color:#688F8B;font-size:.7rem;}
-    [class*="st-key-roster_card_"] {background:linear-gradient(145deg,#FAF9F6,#F5F1EA);border-color:#DDD8CF !important;box-shadow:0 5px 16px rgba(31,52,70,.04);min-height:160px;}
+    [class*="st-key-roster_card_"] {background:linear-gradient(145deg,#FFFFFF,#F5F1EA);border-color:#D9E4EB !important;box-shadow:0 5px 16px rgba(31,52,70,.04);min-height:160px;}
     .roster-card-photo.photo-wrap {width:72px;height:84px;aspect-ratio:auto;border-radius:11px;margin-top:2px;}
     .roster-card-name {font-size:.91rem;font-weight:900;color:#243447;line-height:1.15;margin-top:2px;}
     .roster-card-meta {font-size:.69rem;color:#718096;line-height:1.45;margin-top:5px;}
     .roster-card-position {display:inline-block;font-size:.65rem;font-weight:800;color:#526D6A;background:#EDF4F2;padding:.25rem .48rem;border-radius:7px;margin-top:6px;}
     .roster-card-signals {display:flex;flex-wrap:wrap;gap:5px;margin-top:7px;}
-    .roster-card-signal {display:inline-flex;align-items:center;border:1px solid #DDD8CF;border-radius:999px;padding:.18rem .42rem;font-size:.6rem;color:#687783;background:#FAF9F6;}
+    .roster-card-signal {display:inline-flex;align-items:center;border:1px solid #D9E4EB;border-radius:999px;padding:.18rem .42rem;font-size:.6rem;color:#50667A;background:#FFFFFF;}
     [class*="st-key-roster_card_"] .stButton>button {min-height:1.95rem !important;font-size:.68rem !important;margin-top:.35rem;}
     </style>""", unsafe_allow_html=True)
     st.markdown(f"""<style>
     .squad-heading,.squad-unit-head,.roster-card-name {{color:{NAVY} !important;}}
     .squad-unit-head,.squad-unit-head span,[class*="st-key-roster_card_"] {{border-color:{BORDER} !important;}}
-    .squad-unit-head span,.roster-card-position {{background:rgba(0,87,184,.08) !important;color:{BURGUNDY} !important;}}
+    .squad-unit-head span,.roster-card-position {{background:rgba(36,92,187,.08) !important;color:{BURGUNDY} !important;}}
     [class*="st-key-roster_card_"] {{background:linear-gradient(145deg,{SURFACE},{SOFT_SURFACE}) !important;box-shadow:0 5px 16px rgba(20,52,88,.06) !important;}}
     .roster-card-meta,.roster-card-signal {{color:{MUTED} !important;}}
     .roster-card-signal {{background:{SOFT_SURFACE} !important;border-color:{BORDER} !important;}}
@@ -2761,12 +2846,12 @@ elif page == "Club Profile":
         st.markdown(f"<div class='squad-heading'>Squad overview · {esc(squad_level)}</div>", unsafe_allow_html=True)
         distribution = roster.position.map(squad_position_group).value_counts()
         fig = go.Figure(go.Pie(labels=distribution.index.tolist(), values=distribution.values.tolist(), hole=.7,
-                               marker=dict(colors=["#66798A", "#7E8A83", "#A8793F", "#C5A77F", "#A49C91"]),
+                               marker=dict(colors=["#66798A", "#7E8A83", "#08786F", "#C5A77F", "#A49C91"]),
                                textinfo="none", sort=False, hovertemplate="%{label}: %{value}<extra></extra>"))
         fig.update_layout(height=275, margin=dict(l=5,r=5,t=8,b=10), paper_bgcolor="rgba(0,0,0,0)",
                           legend=dict(orientation="h", y=-.15), showlegend=True,
                           annotations=[dict(text=str(len(roster)), x=.5, y=.5, font_size=23, showarrow=False)])
-        st.plotly_chart(fig, width="stretch", config={"displayModeBar":False}, key=f"squad_distribution_{club}_{squad_level}")
+        draw_chart(fig, width="stretch", config={"displayModeBar":False}, key=f"squad_distribution_{club}_{squad_level}")
         st.caption("Position groups use the recorded main position; unrecorded positions remain separate.")
         with st.expander("Roster sources"):
             if squad_level == 'All academy players':
@@ -2831,7 +2916,7 @@ elif page == "Player Profile":
         dated_values = values
         latest_value = format_market_value(player.market_value)
 
-    with st.container(border=True):
+    with st.container(border=True, key="detail_identity"):
         portrait_column, identity_column = st.columns([.16, .84], gap="large")
         with portrait_column:
             st.markdown(photo_html(player, "profile-photo-wide"), unsafe_allow_html=True)
@@ -2903,25 +2988,25 @@ elif page == "Player Profile":
                 render_player_canvas(canonical_id)
         with tabs[1]:
             if tabs[1].open:
-                with st.container(border=True):
+                with st.container(border=True, key="detail_dna"):
                     st.markdown("<div class='profile-section-head'>Position DNA</div>", unsafe_allow_html=True)
                     st.caption(peer_note(canonical_id))
                     radar = radar_figure(canonical_id, profile_key)
                     if radar:
-                        st.plotly_chart(radar, width="stretch", config={"displayModeBar": False}, key=f"detail_radar_{canonical_id}")
+                        draw_chart(radar, width="stretch", config={"displayModeBar": False}, key=f"detail_radar_{canonical_id}")
                         st.caption('Each axis is a weighted index of supporting attribute percentiles within the recorded position family. The reference line is 50. These model indicators describe tendencies, not observed match performance or a talent grade.')
                     else:
                         partial=recorded_profile_figure(canonical_id)
                         if partial is not None:
-                            st.plotly_chart(partial,width='stretch',config={'displayModeBar':False},key=f'partial_technical_{canonical_id}')
+                            draw_chart(partial,width='stretch',config={'displayModeBar':False},key=f'partial_technical_{canonical_id}')
                             st.caption('Recorded indicators are shown directly; there are not enough positional comparisons for a radar.')
                         else:st.caption('Technical measurements have not yet been sourced for this player.')
                 render_role_fit(canonical_id, profile_key, detailed=True)
                 versatility = position_versatility_figure(canonical_id)
                 if versatility:
-                    with st.container(border=True):
+                    with st.container(border=True, key="detail_mob"):
                         st.markdown("<div class='profile-section-head'>Position versatility</div>", unsafe_allow_html=True)
-                        st.plotly_chart(versatility, width="stretch", config={"displayModeBar": False}, key=f"versatility_detail_{canonical_id}")
+                        draw_chart(versatility, width="stretch", config={"displayModeBar": False}, key=f"versatility_detail_{canonical_id}")
         with tabs[2]:
             if tabs[2].open:
                 transfers = load_history(canonical_id, "transfers").sort_values("transfer_date", ascending=False, na_position="last")
@@ -2934,7 +3019,7 @@ elif page == "Player Profile":
                         date = safe(move.transfer_date, safe(move.season, "Date not listed"))
                         from_club = safe(move.from_club, "Club not listed")
                         to_club = safe(move.to_club, "Club not listed")
-                        with st.container(border=True):
+                        with st.container(border=True, key=f"detail_journey_{move.name}"):
                             st.markdown(f"**{esc(from_club)}**　→　**{esc(to_club)}**")
                             st.caption(f"{date} · {safe(move.fee, 'Fee not listed')} · {safe(move.age_at_transfer, 'Age not listed')}")
                 st.markdown("<div class='profile-section-head' style='margin-top:1.2rem'>Season record</div>", unsafe_allow_html=True)
@@ -2947,9 +3032,9 @@ elif page == "Player Profile":
                         performances[field] = pd.to_numeric(performances[field], errors="coerce")
                     match_profile = match_profile_figure(canonical_id)
                     if match_profile:
-                        with st.container(border=True):
+                        with st.container(border=True, key="detail_minutes"):
                             st.markdown("<div class='profile-section-head'>Match profile</div>", unsafe_allow_html=True)
-                            st.plotly_chart(match_profile, width="stretch", config={"displayModeBar": False}, key=f"match_profile_{canonical_id}")
+                            draw_chart(match_profile, width="stretch", config={"displayModeBar": False}, key=f"match_profile_{canonical_id}")
                             st.caption("This visual uses only recorded appearances, starts, minutes, goals and assists. It is not a technical-scoring radar.")
                     season_data = season_summary(performances)
                     chart_field = "minutes" if season_data.minutes.notna().any() else "appearances"
@@ -2960,7 +3045,7 @@ elif page == "Player Profile":
                     figure.update_layout(height=300, margin=dict(l=10, r=10, t=20, b=15),
                                          yaxis=dict(gridcolor=BORDER, title=chart_title), xaxis_title="Season",
                                          paper_bgcolor=SURFACE, plot_bgcolor=SURFACE)
-                    st.plotly_chart(figure, width="stretch", config={"displayModeBar": False})
+                    draw_chart(figure, width="stretch", config={"displayModeBar": False})
                     show_count = lambda value: str(int(value)) if pd.notna(value) else "—"
                     for _, season in season_data.sort_values("season", ascending=False).iterrows():
                         with st.expander(f"{safe(season.season)} · {show_count(season.appearances)} apps · {show_count(season.goals)} goals · {show_count(season.assists)} assists"):
@@ -3008,7 +3093,7 @@ elif page == "Player Profile":
                         dated_chart["market_label"] = [format_market_value(row.market_value, row.market_value_numeric) for _, row in dated_chart.iterrows()]
                         figure = go.Figure(go.Scatter(x=dated_chart.date, y=dated_chart.market_value_numeric, mode="lines+markers", line=dict(color=BURGUNDY, width=3), marker=dict(size=8, color=GOLD), text=dated_chart.market_label, hovertemplate="%{x|%d %b %Y}<br>%{text}<extra></extra>"))
                         figure.update_layout(height=360, margin=dict(l=10, r=15, t=25, b=25), yaxis=dict(gridcolor=BORDER, tickprefix="€", title="Market value"), xaxis_title="", paper_bgcolor=SURFACE, plot_bgcolor=SURFACE)
-                        st.plotly_chart(figure, width="stretch", config={"displayModeBar": False})
+                        draw_chart(figure, width="stretch", config={"displayModeBar": False})
                     st.markdown("#### Valuation checkpoints")
                     for _, value in dated_values.iterrows():
                         label = f"{safe(value.value_date, 'Date not listed')} · {format_market_value(value.market_value, value.market_value_numeric)}"
@@ -3034,7 +3119,7 @@ elif page == "Player Profile":
                         durations=pd.to_numeric(injuries.days_out.astype(str).str.extract(r'(\d+)',expand=False),errors='coerce')
                         st.markdown(metric('Recorded days out',int(durations.sum()) if durations.notna().any() else '—','Sum of reported event durations'),unsafe_allow_html=True)
                     for _, injury in injuries.iterrows():
-                        with st.container(border=True):
+                        with st.container(border=True, key=f"detail_injury_{injury.name}"):
                             st.markdown(f"**{esc(safe(injury.injury, 'Injury not specified'))}** · {esc(safe(injury.season))}")
                             st.caption(f"{safe(injury.from_date, 'Start not recorded')} → {safe(injury.until_date, 'End not recorded')} · {safe(injury.days_out, 'Duration not recorded')} · {safe(injury.games_missed, 'Games missed not recorded')} games missed")
 
@@ -3141,15 +3226,15 @@ elif page == "Compare Players":
         item['scores']=scores
         item['coverage']={axis:(len(names),len(comparison_mapping[axis])) for axis,names in shared_rules.items()}
 
-    colors = ["#C99A28", "#0FA995", "#8B2434", "#347FA5"]
+    colors = ["#245CBB", "#AD541B", "#08786F", "#8044AC"]
     st.markdown("""<style>
-    .comparison-person {border:1px solid #DDD8CF;border-radius:16px;padding:15px;background:#FAF9F6;min-height:250px;}
+    .comparison-person {border:1px solid #D9E4EB;border-radius:16px;padding:15px;background:#FFFFFF;min-height:250px;}
     .comparison-person .photo-wrap.small {width:115px;margin:0 0 12px;}
-    .comparison-name {font-size:1.2rem;font-weight:850;color:#0B1F3A;line-height:1.15;}
-    .comparison-sub {font-size:.78rem;color:#64748B;margin-top:6px;line-height:1.5;}
-    .comparison-section {font-size:.75rem;font-weight:850;color:#64748B;text-transform:uppercase;letter-spacing:.07em;margin-top:16px;}
-    .comparison-fit {font-size:1.15rem;font-weight:850;color:#0B1F3A;margin-top:4px;}
-    .comparison-note {font-size:.72rem;color:#64748B;margin-top:6px;line-height:1.45;}
+    .comparison-name {font-size:1.2rem;font-weight:850;color:#162F49;line-height:1.15;}
+    .comparison-sub {font-size:.78rem;color:#50667A;margin-top:6px;line-height:1.5;}
+    .comparison-section {font-size:.75rem;font-weight:850;color:#50667A;text-transform:uppercase;letter-spacing:.07em;margin-top:16px;}
+    .comparison-fit {font-size:1.15rem;font-weight:850;color:#162F49;margin-top:4px;}
+    .comparison-note {font-size:.72rem;color:#50667A;margin-top:6px;line-height:1.45;}
     </style>""", unsafe_allow_html=True)
 
     def player_card(item, color):
@@ -3162,11 +3247,11 @@ elif page == "Compare Players":
         # role-fit calculation into a failure message: the radar below simply
         # renders the dimensions that this player actually has.
         fit_text = f"{float(fit.score):.0f} / 100" if fit is not None else ('Partial profile' if attr_dict(row.canonical_id) else 'Roster profile')
-        coverage = f"{item['present']} role indicators recorded" if item["required"] else "Available profile indicators"
-        return (f"<div class='comparison-person' style='border-top:3px solid {color}'>"
+        coverage = f"{item['present']} of {item['required']} role indicators recorded" if item["required"] else "Available profile indicators"
+        return (f"<div class='comparison-person' style='border-top:4px solid {color}'>"
                 f"{photo_html(row, 'small')}<div class='comparison-name'>{esc(row.player_name)}</div>"
-                f"<div class='comparison-sub'>{facts}</div><div class='comparison-section'>{esc(role_name)}</div>"
-                f"<div class='comparison-fit'>{esc(fit_text)}</div><div class='comparison-note'>{esc(coverage)}</div></div>")
+                f"<div class='comparison-sub'>{facts}</div><div class='comparison-section'>Model fit · {esc(role_name)}</div>"
+                f"<div class='comparison-fit' style='color:{color}'>{esc(fit_text)}</div><div class='comparison-note'>{esc(coverage)}</div></div>")
 
     if len(rows) == 2:
         left, center, right = st.columns([1, 1.7, 1], gap="medium")
@@ -3188,6 +3273,15 @@ elif page == "Compare Players":
         elif not axis_order or not any(item["scores"] for item in profile_data):
             st.info("No supported radar dimensions are available for the selected players.")
         else:
+            if len(profile_data) == 2:
+                a, b = profile_data
+                gaps = [(axis, a["scores"][axis] - b["scores"][axis]) for axis in axis_order
+                        if a["scores"].get(axis) is not None and b["scores"].get(axis) is not None]
+                if gaps:
+                    axis, delta = max(gaps, key=lambda pair: abs(pair[1]))
+                    if abs(delta) >= 1:
+                        lead = a if delta > 0 else b
+                        st.markdown(f"<div class='readout'><span class='key'>Largest model gap</span><span>{esc(axis)} · <b>{esc(lead['row'].player_name)} +{abs(delta):.0f}</b></span></div>",unsafe_allow_html=True)
             fig = go.Figure()
             for i, item in enumerate(profile_data):
                 scores = item["scores"]
@@ -3197,13 +3291,14 @@ elif page == "Compare Players":
                 trace_axes = axis_order + [axis_order[0]] if complete else axis_order
                 fig.add_trace(go.Scatterpolar(r=trace_values, theta=trace_axes, mode="lines+markers" if complete else "markers",
                     name=safe(item["row"].player_name), line=dict(color=colors[i], width=3),
-                    marker=dict(color=colors[i], size=8), fill="toself" if complete else None,
-                    opacity=.8, connectgaps=False, hovertemplate="%{theta}: %{r:.0f} / 100<extra>%{fullData.name}</extra>"))
-            fig.update_layout(height=480, margin=dict(l=55, r=55, t=25, b=35), paper_bgcolor="rgba(0,0,0,0)",
+                    marker=dict(color=colors[i], size=8, symbol=["circle","diamond","square","triangle-up"][i], line=dict(color="white",width=1.3)),
+                    fill="toself" if complete else None, fillcolor=["rgba(36,92,187,.12)","rgba(173,84,27,.10)","rgba(8,120,111,.09)","rgba(128,68,172,.09)"][i],
+                    opacity=1, connectgaps=False, hovertemplate="%{theta}: %{r:.0f} / 100<extra>%{fullData.name}</extra>"))
+            fig.update_layout(height=480, margin=dict(l=72, r=72, t=35, b=44), paper_bgcolor="rgba(0,0,0,0)",
                 polar=dict(bgcolor="rgba(0,0,0,0)", radialaxis=dict(range=[0,100], tickvals=[20,40,60,80,100], gridcolor="#D6E2EE"),
                            angularaxis=dict(gridcolor="#DCE6F0", tickfont=dict(size=11, color=NAVY))),
                 legend=dict(orientation="h", y=-.12))
-            st.plotly_chart(fig, width="stretch", config={"displayModeBar": False}, key="comparison_role_radar")
+            draw_chart(fig, width="stretch", config={"displayModeBar": False}, key="comparison_role_radar")
             st.caption('Every axis uses the same contributing indicators for all selected players, normalized to 0–100. Only shared measurements enter the comparison. Role scores describe suitability within each recorded positional peer group.')
             with st.expander('Comparison basis'):
                 for axis,names in shared_rules.items():st.caption(f"{axis} · {', '.join(names)}")
