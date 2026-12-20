@@ -2106,6 +2106,7 @@ def set_nav(page: str, club: str | None = None, player: str | None = None) -> No
                 st.session_state.club_profile_category = safe(club_meta.iloc[0].academy_category, "Category 1")
     if player is not None:
         st.session_state.selected_player = player
+        st.session_state.profile_picker = player
 
 
 def open_current_club() -> None:
@@ -2875,11 +2876,12 @@ elif page == "Player Profile":
     labels = {row.canonical_id: player_display_label(row) for _, row in ordered.iterrows()}
     player_ids = ordered.canonical_id.tolist()
     current_player = st.session_state.selected_player if st.session_state.selected_player in player_ids else player_ids[0]
-    player_index = player_ids.index(current_player)
+    if st.session_state.get("profile_picker") not in player_ids:
+        st.session_state["profile_picker"] = current_player
     canonical_id = st.selectbox(
         "Select player",
         player_ids,
-        index=player_index,
+        key="profile_picker",
         format_func=lambda value: labels.get(value, value),
     )
     st.session_state.selected_player = canonical_id

@@ -10211,19 +10211,19 @@
       ],
       [
         "Charlie David Summers",
-        "Full name",
+        "Short name only",
         ""
       ],
       [
         "Joshua Lewis Terry",
-        "Full name",
+        "Unmatched",
         ""
       ]
     ],
-    "exact": 10,
+    "exact": 8,
     "kind": "EFL contracts",
     "registered": 10,
-    "short": 0,
+    "short": 1,
     "source": "https://images.gc.eflservices.co.uk/c0eadad0-aba0-11f1-ab8f-c3717d4e1e2b.pdf#page=139"
   },
   "Tottenham Hotspur": {
@@ -10618,7 +10618,7 @@
       ],
       [
         "Stanley Thomas Straw",
-        "Full name",
+        "Unmatched",
         ""
       ],
       [
@@ -10627,7 +10627,7 @@
         ""
       ]
     ],
-    "exact": 5,
+    "exact": 4,
     "kind": "EFL contracts",
     "registered": 5,
     "short": 0,
