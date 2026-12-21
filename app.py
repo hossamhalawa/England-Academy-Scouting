@@ -2888,10 +2888,30 @@ elif page == "Club Profile":
             st.write(f"{reg['exact']} full names also occur in this academy across all squads. {reg['short']} further entries match a short name only. A name match does not verify identity or squad membership.")
             st.dataframe(pd.DataFrame(reg['entries'], columns=['Registered name', 'Academy name check', 'List note']), hide_index=True, width='stretch')
             st.link_button("Open registration list", reg['source'])
-    evidence = load_roster_sources(club, squad_level)
-    st.caption(f"{len(roster)} recorded players · Completeness unverified. Registrations, loans and appearances are separate evidence.")
-    for _, entry in evidence.iterrows():
-        st.caption(f"{entry.coverage} · {safe(entry.published_date, 'Date unavailable')}")
+    if not roster.empty:
+        selected_ids = set(roster.canonical_id)
+        reports = sql("""SELECT DISTINCT p.canonical_id, p.player_name AS Player, r.published_date AS Published,
+                         r.match_title AS Fixture, r.role AS Selection, r.event AS Event, r.source_url AS Source
+                         FROM official_match_evidence r JOIN visible_players p USING(canonical_id)
+                         WHERE p.club=? ORDER BY Published DESC, Player""", (club,))
+        reports = reports[reports.canonical_id.isin(selected_ids)]
+        coverage = {
+            "Position": roster.position.map(lambda x: safe(x,"").casefold() not in ("","unknown","not recorded","-")),
+            "Age": pd.to_numeric(roster.age, errors="coerce").gt(0),
+            "Local portrait": roster.cached_photo_path.fillna("").str.strip().ne(""),
+            "Attributes": roster.has_scouting_data.eq(1),
+        }
+        bars = []
+        for label, present in coverage.items():
+            count = int(present.sum())
+            bars.append(f'<div><div style="display:flex;justify-content:space-between;font-size:13px;gap:10px">{label}<b>{count} / {len(roster)}</b></div><div style="height:6px;background:#dfe9ee;border-radius:6px;margin-top:7px"><div style="width:{100*count/len(roster):.2f}%;height:100%;background:#14786f;border-radius:6px"></div></div></div>')
+        st.markdown('<div style="background:#f1f7f8;color:#17394b;padding:15px 20px;border-radius:14px"><b>Player data coverage</b><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:20px;margin-top:12px">' + "".join(bars) + '</div></div>',unsafe_allow_html=True)
+        st.caption("Coverage is measured across recorded players only. Squad completeness is unverified. Match selection does not establish current registration.")
+        if not reports.empty:
+            with st.expander(f"Official match reports | {reports.Source.nunique()} reports | {reports.canonical_id.nunique()} players"):
+                st.caption("Dates refer to publication. Named substitutes may not have played. Individual events are kept separate from season totals.")
+                st.dataframe(reports.drop(columns="canonical_id"), hide_index=True, width="stretch",
+                             column_config={"Source": st.column_config.LinkColumn("Source", display_text="Report")})
     if club == "Blackpool" and squad_level != "U18":
         st.caption("Knight and Whaite are listed here by parent club. [Club loan update, 2 Dec 2026](https://www.blackpoolfc.co.uk/news/2026/december/02/loan-watch--december-2026/)")
     if roster.empty:
@@ -2932,6 +2952,15 @@ elif page == "Club Profile":
         with filter_cols[2]:
             query = st.text_input("Search squad", placeholder="Player name...", key=f"club_search_{club}")
         work = pool.copy()
+        scopes = ["All records", *["Missing " + k.lower() for k in coverage]]
+        if not reports.empty:
+            scopes.append("In match reports")
+        scope = st.selectbox("Record filter", scopes, key=f"record_filter_{club}_{squad_level}")
+        if scope == "In match reports":
+            work = work[work.canonical_id.isin(reports.canonical_id)]
+        elif scope != "All records":
+            present = coverage[list(coverage)[scopes.index(scope)-1]]
+            work = work[work.canonical_id.isin(roster.loc[~present,"canonical_id"])]
         if position != "All":
             work = work[work.position == position]
         if nationality != "All":
