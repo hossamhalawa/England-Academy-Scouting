@@ -1332,12 +1332,21 @@ def season_board(cid, records, compact=False):
     </style><div class="seasonbrief"><div class="slabel"><strong>{title} &nbsp; {esc(selected)}</strong><span>{context}</span></div><section>{cells}</section></div>""",unsafe_allow_html=True)
     if compact:
         return
-    if len(labels)>1:
-        available = [k for k in fields if seasons[k].notna().any()]
+    def period_kind(label):
+        if "/" in label:
+            return "split seasons"
+        if label.isdigit() and len(label)==4:
+            return "calendar years"
+        return "other periods"
+    comparable = seasons.loc[[s for s in labels if period_kind(s)==period_kind(selected)]]
+    if len(comparable)<len(labels):
+        st.caption("Calendar years can overlap football seasons. Choose a different period above to switch series.")
+    if len(comparable)>1:
+        available = [k for k in fields if comparable[k].notna().any()]
         if available:
             metric = st.radio("Compare recorded seasons", available, format_func=fields.get,
                               horizontal=True, key=f"season_metric_{cid}")
-            series = seasons[metric].iloc[::-1]
+            series = comparable[metric].iloc[::-1]
             fig = go.Figure(go.Bar(x=series.index, y=series, width=.52,
                 marker_color=["#10776e" if x==selected else "#91abbc" for x in series.index],
                 text=[fmt(v) for v in series], textposition="outside", cliponaxis=False,
@@ -1350,9 +1359,18 @@ def season_board(cid, records, compact=False):
             missing = [s for s,v in series.items() if pd.isna(v)]
             st.caption("Teal marks the selected season. Competition coverage and season length may differ." +
                        (" Unreported: " + ", ".join(missing) if missing else ""))
+    if not contributing.empty and pd.notna(row.appearances) and row.appearances>0 and "Apps" not in notes:
+        insights=[]
+        if pd.notna(row.starts) and "Starts" not in notes and 0<=row.starts<=row.appearances:
+            insights.append(f"Started {row.starts:g} of {row.appearances:g} recorded appearances ({row.starts/row.appearances:.0%})")
+        if pd.notna(row.minutes) and "Minutes" not in notes:
+            insights.append(f"{row.minutes/row.appearances:.1f} minutes per appearance")
+        if insights:
+            st.markdown("**" + esc(selected) + "** &nbsp; " + " &nbsp; &bull; &nbsp; ".join(insights))
     st.markdown("**Competition breakdown**")
     table = detail[["competition","club",*fields,"record_scope"]].rename(columns={
         **fields,"club":"Club","competition":"Competition","record_scope":"Coverage"})
+    table["Club"] = table["Club"].map(lambda v: safe(v, "Unlisted"))
     st.dataframe(table,hide_index=True,width="stretch",column_config={
         "Minutes":st.column_config.ProgressColumn("Minutes",min_value=0,max_value=max(1,detail.minutes.max()),format="%d")})
     st.caption("Blank or dashed values are unreported. Published totals take precedence over component rows. Partial contexts are kept separate from competition totals.")
@@ -1365,7 +1383,8 @@ def journey_board(transfers):
         return
     kinds = {"interner transfer":"Internal move","end of loan":"Loan return","loan transfer":"Loan",
              "free transfer":"Free transfer","?":"Fee unknown","":"Terms unreported","-":"Terms unreported"}
-    timeline = []
+    timeline, upcoming = [], []
+    today = pd.Timestamp.today().normalize()
     for move in transfers.itertuples():
         fee = safe(move.fee,"")
         kind = kinds.get(fee.lower(),fee)
@@ -1373,7 +1392,11 @@ def journey_board(transfers):
         stamp = date.strftime("%d %b %Y") if pd.notna(date) else safe(move.season,"Undated")
         age = f" &middot; Age {int(move.age_at_transfer)}" if pd.notna(move.age_at_transfer) else ""
         tone = "#11695f" if kind in ("Loan","Loan return") else "#475d72"
-        timeline.append(f'<div class="moveitem"><div><small>{esc(stamp)}{age}</small><strong>{esc(safe(move.from_club,"Unknown origin"))} <span>&rarr;</span> {esc(safe(move.to_club,"Unknown destination"))}</strong></div><em style="color:{tone}">{esc(kind)}</em></div>')
+        future = pd.notna(date) and date > today
+        if future:
+            kind = "Scheduled: " + kind
+        target = upcoming if future else timeline
+        target.append(f'<div class="moveitem"><div><small>{esc(stamp)}{age}</small><strong>{esc(safe(move.from_club,"Unknown origin"))} <span>&rarr;</span> {esc(safe(move.to_club,"Unknown destination"))}</strong></div><em style="color:{tone}">{esc(kind)}</em></div>')
     st.markdown("""<style>
     .moveitem{position:relative;border-left:2px solid #c2d9da;margin-left:8px;padding:10px 6px 16px 22px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
     .moveitem:before{content:"";position:absolute;left:-6px;top:17px;width:10px;height:10px;border-radius:50%;background:#147d73;box-shadow:0 0 0 4px #e2f4ef}
@@ -1381,6 +1404,11 @@ def journey_board(transfers):
     .moveitem span{margin:0 8px;color:#147d73}
     .moveitem em{font:600 12px sans-serif;padding:6px 12px;border-radius:20px;background:#edf4f6}
     </style>"""+"".join(timeline),unsafe_allow_html=True)
+    if upcoming:
+        with st.container(border=True):
+            st.markdown("**Upcoming moves**")
+            st.caption("Future dates are listed separately. The move may change or be cancelled.")
+            st.markdown("".join(reversed(upcoming)),unsafe_allow_html=True)
 
 
 
@@ -3014,7 +3042,12 @@ elif page == "Player Profile":
     nationality = safe(player.nationality, "Not recorded")
     second_nationality = safe(player.second_nationality, "")
     if second_nationality:
-        nationality = f"{nationality} / {second_nationality}"
+        if nationality == "Not recorded":
+            nationality = second_nationality
+        elif nationality.casefold().endswith(" " + second_nationality.casefold()):
+            nationality = nationality[:-len(second_nationality)].rstrip(" /,") + " / " + second_nationality
+        elif nationality.casefold() != second_nationality.casefold():
+            nationality = f"{nationality} / {second_nationality}"
 
     values = load_history(canonical_id, "market_values")
     if not values.empty:
@@ -3050,7 +3083,7 @@ elif page == "Player Profile":
             if nationality != "Not recorded":
                 chips.append(("", nationality))
             if current_club and current_club != safe(player.club, ""):
-                chips.append(("", f"Current club · {current_club}"))
+                chips.append(("", f"Listed club · {current_club}"))
             if safe(player.foot, ""):
                 chips.append(("", f"{safe(player.foot).title()} foot"))
             height_label = format_height(player.height)
@@ -3058,7 +3091,7 @@ elif page == "Player Profile":
                 chips.append(("", height_label))
             if safe(player.contract_expiry, ""):
                 chips.append(("", f"Contract · {safe(player.contract_expiry)}"))
-            if latest_value != "No value recorded":
+            if latest_value != "No value recorded" and latest_value.lstrip(chr(8364)+"$"+chr(163)).strip("0., ") != "":
                 chips.append(("", f"Value · {latest_value}"))
             visible_chips = [
                 f"<span class='profile-chip {kind}'>{esc(label)}</span>"
