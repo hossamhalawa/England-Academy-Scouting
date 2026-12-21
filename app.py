@@ -1323,13 +1323,21 @@ def season_board(cid, records, compact=False):
     if notes:
         context += " &middot; Partial figures: " + ", ".join(notes)
     st.markdown(f"""<style>
-    .seasonbrief{{background:#113442;color:#f6fbff;border-radius:15px;padding:18px 22px;margin:4px 0 12px}}
+    .seasonbrief{{background:#16384c;color:#f6fbff;border-radius:10px;padding:18px 22px;margin:4px 0 12px}}
     .seasonbrief .slabel{{position:static;background:none;height:auto;display:flex;justify-content:space-between;flex-wrap:wrap;color:#ace4db;font-size:13px}}
     .seasonbrief section{{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-top:12px}}
     .seasonbrief small{{color:#c3d6df;display:block;font-size:12px}}
     .seasonbrief b{{color:white;font-size:clamp(17px,2vw,28px);font-variant-numeric:tabular-nums}}
     .seasonbrief section div:first-child b{{color:#82e4ce}}
     </style><div class="seasonbrief"><div class="slabel"><strong>{title} &nbsp; {esc(selected)}</strong><span>{context}</span></div><section>{cells}</section></div>""",unsafe_allow_html=True)
+    if not contributing.empty and "Apps" not in notes and pd.notna(row.appearances) and row.appearances>0:
+        parts = []
+        if pd.notna(row.starts) and "Starts" not in notes and 0<=row.starts<=row.appearances:
+            parts.append(f"<b>{row.starts:g} of {row.appearances:g}</b> appearances as a starter")
+        if pd.notna(row.minutes) and "Minutes" not in notes:
+            parts.append(f"<b>{row.minutes/row.appearances:.1f}</b> min per appearance")
+        if parts:
+            st.markdown('<div class="ux-context">'+' &nbsp; &middot; &nbsp; '.join(parts)+'</div>',unsafe_allow_html=True)
     if compact:
         return
     def period_kind(label):
@@ -1359,15 +1367,8 @@ def season_board(cid, records, compact=False):
             missing = [s for s,v in series.items() if pd.isna(v)]
             st.caption("Teal marks the selected season. Competition coverage and season length may differ." +
                        (" Unreported: " + ", ".join(missing) if missing else ""))
-    if not contributing.empty and pd.notna(row.appearances) and row.appearances>0 and "Apps" not in notes:
-        insights=[]
-        if pd.notna(row.starts) and "Starts" not in notes and 0<=row.starts<=row.appearances:
-            insights.append(f"Started {row.starts:g} of {row.appearances:g} recorded appearances ({row.starts/row.appearances:.0%})")
-        if pd.notna(row.minutes) and "Minutes" not in notes:
-            insights.append(f"{row.minutes/row.appearances:.1f} minutes per appearance")
-        if insights:
-            st.markdown("**" + esc(selected) + "** &nbsp; " + " &nbsp; &bull; &nbsp; ".join(insights))
     st.markdown("**Competition breakdown**")
+    detail = detail.sort_values(["minutes","appearances"],ascending=False,na_position="last")
     table = detail[["competition","club",*fields,"record_scope"]].rename(columns={
         **fields,"club":"Club","competition":"Competition","record_scope":"Coverage"})
     table["Club"] = table["Club"].map(lambda v: safe(v, "Unlisted"))
@@ -1383,7 +1384,7 @@ def journey_board(transfers):
         return
     kinds = {"interner transfer":"Internal move","end of loan":"Loan return","loan transfer":"Loan",
              "free transfer":"Free transfer","?":"Fee unknown","":"Terms unreported","-":"Terms unreported"}
-    timeline, upcoming = [], []
+    timeline, upcoming, undated = [], [], []
     today = pd.Timestamp.today().normalize()
     for move in transfers.itertuples():
         fee = safe(move.fee,"")
@@ -1395,7 +1396,7 @@ def journey_board(transfers):
         future = pd.notna(date) and date > today
         if future:
             kind = "Scheduled: " + kind
-        target = upcoming if future else timeline
+        target = upcoming if future else (undated if pd.isna(date) else timeline)
         target.append(f'<div class="moveitem"><div><small>{esc(stamp)}{age}</small><strong>{esc(safe(move.from_club,"Unknown origin"))} <span>&rarr;</span> {esc(safe(move.to_club,"Unknown destination"))}</strong></div><em style="color:{tone}">{esc(kind)}</em></div>')
     st.markdown("""<style>
     .moveitem{position:relative;border-left:2px solid #c2d9da;margin-left:8px;padding:10px 6px 16px 22px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
@@ -1404,6 +1405,9 @@ def journey_board(transfers):
     .moveitem span{margin:0 8px;color:#147d73}
     .moveitem em{font:600 12px sans-serif;padding:6px 12px;border-radius:20px;background:#edf4f6}
     </style>"""+"".join(timeline),unsafe_allow_html=True)
+    if undated:
+        st.caption("Season recorded without an exact move date")
+        st.markdown("".join(undated),unsafe_allow_html=True)
     if upcoming:
         with st.container(border=True):
             st.markdown("**Upcoming moves**")
@@ -2247,10 +2251,10 @@ def clear_directory_filters() -> None:
     st.session_state["directory_search_v3"] = ""
     st.session_state["directory_region_v3"] = "All regions"
     for category in [f"Category {number}" for number in range(1, 5)]:
-        st.session_state[f"directory_category_check_{category}"] = False
+        st.session_state[f"directory_category_check_{category}"] = True
     for key in ("directory_u18_v3", "directory_u21_v3", "directory_u19_v1", "directory_academy_v3"):
         if key in st.session_state:
-            st.session_state[key] = False
+            st.session_state[key] = True
 
 
 def sync_club_profile_category() -> None:
@@ -2415,6 +2419,20 @@ if page != "Academy Directory":
     selected_position,selected_role_filter=render_global_filters()
 
 
+st.markdown("""<style>
+.ux-row,.ux-context,.ux-matrix,.seasonbrief,.directory-stat,.directory-squad-total{font-variant-numeric:tabular-nums}
+.ux-row{display:flex;justify-content:space-between;align-items:center;padding:9px 4px;border-bottom:1px solid #e1e8ec;font-size:14px;gap:8px}
+.ux-row small{color:#586f81;display:inline-block;min-width:41px;text-align:right}
+.ux-row i{display:inline-block;width:10px;height:10px;margin-right:9px;border-radius:3px}
+.ux-context{padding:10px 15px;background:#edf5f6;color:#345467;font-size:14px;border-left:3px solid #147769;margin:-6px 0 12px}
+.ux-matrix{overflow:auto;border:1px solid #dbe5eb;border-radius:9px;color:#213e54;background:white}
+.ux-grid{display:grid;grid-template-columns:minmax(118px,1fr) repeat(var(--players),minmax(130px,1.45fr)) 54px;min-width:max(100%,calc(220px + var(--players)*155px));align-items:center;gap:16px;padding:14px 17px;font-size:14px;border-bottom:1px solid #e4eaef}
+.ux-grid:first-child{background:#f2f6f9}.ux-grid:last-child{border-bottom:none}
+.ux-score{display:flex;align-items:center;gap:12px}.ux-score b{text-align:right;width:42px}
+.ux-score div{height:8px;flex:1;background:#e9eef3;border-radius:3px;overflow:hidden}.ux-score i{display:block;height:100%}
+@media(max-width:560px){.seasonbrief section{grid-template-columns:repeat(3,1fr)!important}.ux-context{line-height:1.7}}
+</style>""",unsafe_allow_html=True)
+
 if page == "Academy Directory":
     @st.cache_data(show_spinner=False)
     def directory_regions():
@@ -2571,17 +2589,7 @@ if page == "Academy Directory":
     </style>
     """, unsafe_allow_html=True)
 
-    st.markdown(
-        f"<div class='directory-title-row'><div><div class='directory-kicker'>Regional scouting</div>"
-        f"<div class='directory-title-line'><div class='directory-title-main'>Academy Directory</div><span>Geographic intelligence for England's player pathway.</span></div></div>"
-        f"<div class='directory-stats'><div class='directory-stat coverage'><div class='directory-pin'>●</div><b>England<br>Coverage</b></div>"
-        f"<div class='directory-stat'><b>{len(regions)}</b><small>Regions</small></div>"
-        f"<div class='directory-stat'><b>{len(directory)}</b><small>Academies</small></div>"
-        f"<div class='directory-stat'><b>{int((directory.u18_count > 0).sum())}</b><small>U18 Squads</small></div>"
-        f"<div class='directory-stat'><b>{int((directory.u21_count > 0).sum())}</b><small>U21 Squads</small></div></div></div>",
-        unsafe_allow_html=True,
-    )
-
+    directory_heading = st.empty()
     with st.container(key="directory_workspace"):
         filters_col, map_col, details_col = st.columns([1.02, 1.78, 1.12], gap=None)
         with filters_col:
@@ -2621,14 +2629,14 @@ if page == "Academy Directory":
                     with squad_filters[0]:
                         only_academy = st.checkbox("Academy", value=True, key="directory_academy_v3")
 
-                shown = directory[directory.academy_category.isin(selected_categories or all_categories)].copy()
+                shown = directory[directory.academy_category.isin(selected_categories)].copy()
                 if selected_region != "All regions":
                     shown = shown[shown.region == selected_region]
                 if search.strip():
                     query = search.strip()
                     mask = shown.club.str.contains(query, case=False, na=False, regex=False) | shown.region.str.contains(query, case=False, na=False, regex=False)
                     shown = shown[mask]
-                if any((only_u18, only_u19, only_u21, only_academy)) and not (only_u18 and only_u21 and (not has_u19 or only_u19) and (not has_academy or only_academy)):
+                if not (only_u18 and only_u21 and (not has_u19 or only_u19) and (not has_academy or only_academy)):
                     selected_squads = pd.Series(False, index=shown.index)
                     for selected, column in [(only_u18, 'u18_count'), (only_u19, 'u19_count'),
                                              (only_u21, 'u21_count'), (only_academy, 'academy_squad_count')]:
@@ -2654,7 +2662,18 @@ if page == "Academy Directory":
                                     st.session_state.directory_last_map_click_v3 = None
                                     st.rerun()
                         if shown.empty:
-                            st.caption("No academies match these filters.")
+                            st.caption("No matches. Select a category and squad, or use Clear all.")
+    directory_heading.markdown(
+        f"<div class='directory-title-row'><div><div class='directory-kicker'>Regional scouting</div>"
+        f"<div class='directory-title-line'><div class='directory-title-main'>Academy Directory</div><span>Showing {len(shown)} of {len(directory)} academies</span></div></div>"
+        f"<div class='directory-stats'><div class='directory-stat coverage'><div class='directory-pin'>●</div><b>Current<br>selection</b></div>"
+        f"<div class='directory-stat'><b>{shown.region.nunique()}</b><small>Regions</small></div>"
+        f"<div class='directory-stat'><b>{len(shown)}</b><small>Academies</small></div>"
+        f"<div class='directory-stat'><b>{int((shown.u18_count > 0).sum())}</b><small>U18 Squads</small></div>"
+        f"<div class='directory-stat'><b>{int((shown.u21_count > 0).sum())}</b><small>U21 Squads</small></div></div></div>",
+        unsafe_allow_html=True,
+    )
+
     if st.session_state.get("directory_selected_v3") not in shown.club.tolist():
         preferred = st.session_state.get("selected_club", "")
         st.session_state.directory_selected_v3 = preferred if preferred in shown.club.tolist() else (shown.iloc[0].club if not shown.empty else None)
@@ -2737,6 +2756,8 @@ if page == "Academy Directory":
         else:
             st.info("Map boundaries and club coordinates are not available.")
     with details_col, st.container(key="directory_details"):
+        if shown.empty:
+            st.info("No matching academies. Try another region or clear the filters.")
         chosen = st.session_state.get("directory_selected_v3")
         if chosen and chosen in shown.club.tolist():
             meta = shown[shown.club == chosen].iloc[0]
@@ -2750,7 +2771,7 @@ if page == "Academy Directory":
                 f"<span class='pill'>{esc(category_label)}</span></div></div>"
                 f"<div class='directory-tabs'><div class='directory-tab active'>Overview</div>"
                 f"<div class='directory-tab'>Squad Context</div><div class='directory-tab'>Location</div></div>"
-                f"<div class='directory-overview'>Academy programme in {esc(meta.region)} with recorded youth-squad coverage shown from the current scouting database.</div>"
+                f"<div class='directory-overview'>Recorded players by squad &nbsp; &middot; &nbsp; {esc(' / '.join(f'{level} ({int(count)})' for level,count in [('U18',meta.u18_count),('U19',meta.u19_count),('U21',meta.u21_count),('Academy',meta.academy_squad_count)] if count>0) or 'No named roster')}</div>"
                 f"<div class='directory-fact-grid'>"
                 f"<div class='directory-fact'><i>⌂</i><span>Academy Category</span><b>{esc(category_label)}</b></div>"
                 f"<div class='directory-fact'><i>♙</i><span>Youth Squads</span><b>{' · '.join([label for label, value in [('U18', meta.u18_count), ('U19', meta.u19_count), ('U21', meta.u21_count), ('Academy', meta.academy_squad_count)] if int(value)>0]) or 'Not recorded'}</b></div>"
@@ -2797,7 +2818,7 @@ if page == "Academy Directory":
                     st.caption("Shared recorded location: " + ", ".join(same.club.tolist()))
             st.button("Open academy profile", key="directory_open_v3", width="stretch",
                       on_click=set_nav, args=("Club Profile", chosen, None))
-        else:
+        elif not shown.empty:
             st.info("Choose an academy from the list or map.")
 
 
@@ -2905,7 +2926,7 @@ elif page == "Club Profile":
         for label, present in coverage.items():
             count = int(present.sum())
             bars.append(f'<div><div style="display:flex;justify-content:space-between;font-size:13px;gap:10px">{label}<b>{count} / {len(roster)}</b></div><div style="height:6px;background:#dfe9ee;border-radius:6px;margin-top:7px"><div style="width:{100*count/len(roster):.2f}%;height:100%;background:#14786f;border-radius:6px"></div></div></div>')
-        st.markdown('<div style="background:#f1f7f8;color:#17394b;padding:15px 20px;border-radius:14px"><b>Player data coverage</b><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:20px;margin-top:12px">' + "".join(bars) + '</div></div>',unsafe_allow_html=True)
+        st.markdown('<div style="background:#f1f7f8;color:#17394b;padding:15px 20px;border-radius:14px"><b>Player data coverage &middot; Full squad</b><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:20px;margin-top:12px">' + "".join(bars) + '</div></div>',unsafe_allow_html=True)
         st.caption("Coverage is measured across recorded players only. Squad completeness is unverified. Match selection does not establish current registration.")
         if not reports.empty:
             with st.expander(f"Official match reports | {reports.Source.nunique()} reports | {reports.canonical_id.nunique()} players"):
@@ -2968,7 +2989,7 @@ elif page == "Club Profile":
         if query.strip():
             search_names=work.player_name+' '+work.name_aliases
             work = work[search_names.str.contains(query.strip(), case=False, na=False, regex=False)]
-        st.caption(f"Showing {len(work)} of {len(roster)} recorded players")
+        st.caption(f"Showing {len(work)} of {len(roster)} recorded players  |  {int(work.has_scouting_data.sum())} with attributes")
         if work.empty:
             st.info("No squad players match these filters.")
         if not work.empty:
@@ -3010,15 +3031,24 @@ elif page == "Club Profile":
                                           on_click=set_nav, args=("Player Profile", club, row.canonical_id))
     with overview_col:
         st.markdown(f"<div class='squad-heading'>Squad overview · {esc(squad_level)}</div>", unsafe_allow_html=True)
-        distribution = roster.position.map(squad_position_group).value_counts()
+        palette = {"Goalkeepers":"#946026","Defenders":"#315eab","Midfielders":"#08786f","Forwards":"#80589f","Position not recorded":"#98a5b2"}
+        distribution = work.position.map(squad_position_group).value_counts().reindex(list(palette),fill_value=0)
+        distribution = distribution[distribution>0]
+        if len(work)!=len(roster):
+            st.caption(f"Filtered selection  /  {len(work)} of {len(roster)} players")
         fig = go.Figure(go.Pie(labels=distribution.index.tolist(), values=distribution.values.tolist(), hole=.7,
-                               marker=dict(colors=["#66798A", "#7E8A83", "#08786F", "#C5A77F", "#A49C91"]),
+                               marker=dict(colors=[palette[g] for g in distribution.index],line=dict(color="white",width=2)),
                                textinfo="none", sort=False, hovertemplate="%{label}: %{value}<extra></extra>"))
         fig.update_layout(height=275, margin=dict(l=5,r=5,t=8,b=10), paper_bgcolor="rgba(0,0,0,0)",
                           legend=dict(orientation="h", y=-.15), showlegend=True,
-                          annotations=[dict(text=str(len(roster)), x=.5, y=.5, font_size=23, showarrow=False)])
-        draw_chart(fig, width="stretch", config={"displayModeBar":False}, key=f"squad_distribution_{club}_{squad_level}")
-        st.caption("Position groups use the recorded main position; unrecorded positions remain separate.")
+                          annotations=[dict(text=str(len(work)), x=.5, y=.5, font_size=23, showarrow=False)])
+        if len(work):
+            fig.update_layout(showlegend=False,height=205)
+            draw_chart(fig, width="stretch", config={"displayModeBar":False}, key=f"squad_distribution_{club}_{squad_level}")
+            rows_html = "".join(f'<div class="ux-row"><span><i style="background:{palette[g]}"></i>{esc(g)}</span><b>{v} &nbsp; <small>{v/len(work):.0%}</small></b></div>' for g,v in distribution.items())
+            st.markdown(rows_html,unsafe_allow_html=True)
+        else:
+            st.caption("No players match the selection.")
         with st.expander("Roster sources"):
             if squad_level == 'All academy players':
                 sources = sql("""SELECT source_url, source_title, published_date, coverage
@@ -3464,11 +3494,25 @@ elif page == "Compare Players":
         if not common_axes:
             st.info("No shared dimensions are available for these players.")
         else:
-            if len(profile_data) == 2:
-                common_axes.sort(key=lambda axis: abs(profile_data[0]["scores"][axis] - profile_data[1]["scores"][axis]), reverse=True)
-            for axis in common_axes[:5]:
-                entries = " · ".join(f"{esc(item['row'].player_name)} {item['scores'][axis]:.0f}" for item in profile_data)
-                st.markdown(f"**{esc(axis)}**　{entries}", unsafe_allow_html=True)
+            def score_range(axis):
+                numbers = [item["scores"][axis] for item in profile_data]
+                return max(numbers)-min(numbers)
+            common_axes.sort(key=score_range, reverse=True)
+            st.caption("Shared dimensions on a 0–100 scale, ordered by the gap between highest and lowest scores.")
+            def comparison_matrix(dims):
+                names = "".join(f'<b style="color:{colors[i]}">{esc(item["row"].player_name)}</b>' for i,item in enumerate(profile_data))
+                body = f'<div class="ux-grid"><b>Dimension</b>{names}<b>Gap</b></div>'
+                for axis in dims:
+                    cells = ""
+                    for i,item in enumerate(profile_data):
+                        value = item["scores"][axis]
+                        cells += f'<div class="ux-score"><div><i style="width:{max(0,min(100,value))}%;background:{colors[i]}"></i></div><b>{value:.1f}</b></div>'
+                    body += f'<div class="ux-grid"><span>{esc(axis)}</span>{cells}<b>{score_range(axis):.1f}</b></div>'
+                st.markdown(f'<div class="ux-matrix" style="--players:{len(profile_data)}">{body}</div>',unsafe_allow_html=True)
+            comparison_matrix(common_axes[:5])
+            if len(common_axes)>5:
+                with st.expander(f"Other shared dimensions ({len(common_axes)-5})"):
+                    comparison_matrix(common_axes[5:])
             st.caption("These are supported profile dimensions, not match statistics or an overall player ranking.")
     with st.expander("Player details and links"):
         for item in profile_data:
