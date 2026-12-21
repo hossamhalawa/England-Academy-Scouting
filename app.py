@@ -202,6 +202,23 @@ def draw_chart(figure, **kwargs):
             angularaxis=dict(tickfont=dict(size=12, color=NAVY), linecolor="#ACC2D1", gridcolor="#CDDCE7"),
             radialaxis=dict(tickfont=dict(size=10, color=MUTED), linecolor="#ACC2D1", gridcolor="#D1DFE8"),
         )
+    key = str(kwargs.get("key", ""))
+    if key.startswith(("canvas_", "partial_profile_", "partial_technical_", "detail_radar_",
+                       "role_rank_", "role_evidence_", "versatility_detail_", "comparison_role_radar")):
+        # Technical charts show relative shape only. Keep labels and category axes.
+        figure = go.Figure(figure)
+        figure.update_layout(hovermode=False)
+        kwargs["config"] = {"displayModeBar": False, "staticPlot": True}
+        for trace in figure.data:
+            trace.update(hoverinfo="skip", hovertemplate=None)
+            if trace.type == "heatmap":
+                trace.update(texttemplate=None, showscale=False)
+            if trace.type == "scatter" and trace.mode and "+text" in trace.mode:
+                trace.update(mode=trace.mode.replace("+text", ""))
+        for axis in (figure.layout.xaxis, figure.layout.yaxis):
+            if axis.range is not None and axis.ticktext is None:
+                axis.showticklabels=False
+        figure.update_polars(radialaxis=dict(showticklabels=False))
     return st.plotly_chart(figure, theme=None, **kwargs)
 
 
@@ -1415,7 +1432,6 @@ def journey_board(transfers):
             st.markdown("".join(reversed(upcoming)),unsafe_allow_html=True)
 
 
-
 def match_profile_figure(canonical_id: str) -> go.Figure | None:
     """A factual match-record visual for players without technical attributes.
 
@@ -1714,7 +1730,7 @@ def radar_figure(canonical_id: str, profile_key: str | None = None) -> go.Figure
         line=dict(color=BURGUNDY, width=3), marker=dict(size=8, color=GOLD, line=dict(color="white", width=1.5)),
         fill="toself", fillcolor="rgba(36,92,187,.14)", text=hover + [hover[0]], hovertemplate="%{text}<extra></extra>", showlegend=False))
     figure.update_polars(angularaxis=dict(tickmode="array", tickvals=labels,
-        ticktext=[f"{esc(label)}<br><b>{scores[label]:.0f}</b>" for label in labels]))
+            ticktext=[esc(label) for label in labels]))
     figure.update_layout(height=440, margin=dict(l=82, r=82, t=34, b=38), paper_bgcolor="rgba(0,0,0,0)",
         polar=dict(bgcolor="rgba(0,0,0,0)", radialaxis=dict(visible=True, range=[0,100], tickvals=[25,50,75,100], gridcolor="#D6E2EE", tickfont=dict(size=9, color=MUTED)),
                    angularaxis=dict(gridcolor="#DCE6F0", linecolor="#C9D8E6", tickfont=dict(size=11, color=NAVY))))
@@ -1923,7 +1939,7 @@ def recorded_profile_figure(canonical_id: str) -> go.Figure | None:
     fig=go.Figure(go.Bar(x=[v for _,v in pairs],y=[n for n,_ in pairs],orientation='h',
                          marker_color=BURGUNDY,hovertemplate='%{y}: %{x:.1f}/100<extra></extra>'))
     fig.update_layout(height=max(240,min(440,len(pairs)*35+60)),margin=dict(l=10,r=20,t=15,b=35),
-                      xaxis=dict(range=[0,100],title='Recorded indicators · normalized scale',gridcolor=BORDER),
+                      xaxis=dict(range=[0,100],title='',gridcolor=BORDER),
                       yaxis=dict(tickfont=dict(color=NAVY)),paper_bgcolor='rgba(0,0,0,0)',plot_bgcolor='rgba(0,0,0,0)')
     return fig
 
@@ -1953,7 +1969,7 @@ def render_player_canvas(canonical_id: str) -> None:
                             detail += f" · {safe(evidence.event)}"
                         st.markdown(f"**{esc(evidence.match_title)}**")
                         st.caption(detail)
-                        st.link_button('Read match report', evidence.source_url, key=f"overview_match_{canonical_id}_{evidence.match_title}")
+
                 else:
                     st.caption('Roster and identity details are available. Technical measurements and match records have not yet been sourced.')
         return
@@ -1981,14 +1997,8 @@ def render_player_canvas(canonical_id: str) -> None:
         return
 
     st.markdown("<div class='profile-section-head'>Scouting analysis board</div>", unsafe_allow_html=True)
-    ordered = sorted(supported.items(), key=lambda pair: pair[1], reverse=True)
-    top, low = ordered[0], ordered[-1]
-    above = sum(v >= 50 for v in supported.values())
-    st.markdown(
-        f"<div class='readout'><span class='key'>Positional model</span>"
-        f"<span>Highest index <b>{esc(top[0])}</b> <span class='index'>{top[1]:.0f}</span></span>"
-        f"<span>Lowest index <b>{esc(low[0])}</b> <b>{low[1]:.0f}</b></span>"
-        f"<span><b>{above} of {len(ordered)}</b> at or above 50 · based on ratings</span></div>", unsafe_allow_html=True)
+
+
     main, side = st.columns([1.62, 1], gap="medium")
     with main:
         with st.container(border=True, key="fingerprint_panel"):
@@ -2001,7 +2011,7 @@ def render_player_canvas(canonical_id: str) -> None:
             if chart:
                 chart.update_layout(height=250, margin=dict(l=32, r=22, t=15, b=48))
                 draw_chart(chart, width="stretch", config={"displayModeBar": False}, key=f"canvas_fingerprint_{canonical_id}")
-                st.caption("Blue = player · Grey = up to 150 peers · Dotted line = 50. These are model estimates, not match statistics.")
+                st.caption("Blue marks the player. Grey lines show positional peers.")
             else:
                 st.markdown("<div class='profile-empty'>Not enough evidence for a positional fingerprint yet.</div>", unsafe_allow_html=True)
         with st.container(border=True, key="mobility_panel"):
@@ -2036,7 +2046,7 @@ def render_player_canvas(canonical_id: str) -> None:
                     if name == "Role pathways":
                         st.caption("IN = with the ball · OUT = without the ball. Darker cells show higher indices. Blank cells have no shared measure.")
                     elif name == "Peer context":
-                        st.caption("Blue marks this player. Grey dots are peer profiles. Dashed lines mark 50.")
+                        st.caption("Blue marks the player. Grey dots show positional peers.")
                 else:
                     st.caption("Not enough supporting evidence yet.")
 
@@ -2191,7 +2201,7 @@ def render_role_fit(canonical_id: str, profile_key: str | None = None, detailed:
             draw_chart(evidence, width="stretch", config={"displayModeBar": False}, key=f"role_evidence_{'detail' if detailed else 'overview'}_{canonical_id}")
         else:
             st.markdown("<div class='profile-empty'>There is not enough recorded role evidence for this drill-down.</div>", unsafe_allow_html=True)
-    st.caption("Role suitability uses 78% weighted geometric mean and 22% lowest core requirement, from positional peer percentiles. Blue marks core requirements and teal marks supporting requirements. Coverage is shown separately; this is not an overall talent grade.")
+    st.caption("Blue marks core requirements. Teal marks supporting requirements.")
 
 
 def attr_rows_html(frame: pd.DataFrame) -> str:
@@ -2336,7 +2346,6 @@ def render_global_filters() -> tuple[str,str]:
     return selected_position,selected_role_filter
 
 
-
 def apply_player_filters(frame: pd.DataFrame) -> pd.DataFrame:
     if frame.empty:
         return frame.copy()
@@ -2426,10 +2435,12 @@ st.markdown("""<style>
 .ux-row i{display:inline-block;width:10px;height:10px;margin-right:9px;border-radius:3px}
 .ux-context{padding:10px 15px;background:#edf5f6;color:#345467;font-size:14px;border-left:3px solid #147769;margin:-6px 0 12px}
 .ux-matrix{overflow:auto;border:1px solid #dbe5eb;border-radius:9px;color:#213e54;background:white}
-.ux-grid{display:grid;grid-template-columns:minmax(118px,1fr) repeat(var(--players),minmax(130px,1.45fr)) 54px;min-width:max(100%,calc(220px + var(--players)*155px));align-items:center;gap:16px;padding:14px 17px;font-size:14px;border-bottom:1px solid #e4eaef}
+.ux-grid{display:grid;grid-template-columns:minmax(118px,1fr) repeat(var(--players),minmax(130px,1.45fr));min-width:max(100%,calc(220px + var(--players)*155px));align-items:center;gap:16px;padding:14px 17px;font-size:14px;border-bottom:1px solid #e4eaef}
 .ux-grid:first-child{background:#f2f6f9}.ux-grid:last-child{border-bottom:none}
-.ux-score{display:flex;align-items:center;gap:12px}.ux-score b{text-align:right;width:42px}
-.ux-score div{height:8px;flex:1;background:#e9eef3;border-radius:3px;overflow:hidden}.ux-score i{display:block;height:100%}
+.ux-score{height:12px;background:#e8eef4;border-radius:4px;position:relative}
+.ux-score i{display:block;height:100%;border-radius:4px;cursor:help;min-width:3px}
+.ux-score i:hover::after,.ux-score i:focus-visible::after{content:attr(data-value);position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);padding:4px 9px;border-radius:5px;background:#112c43;color:white;font:600 13px Arial;pointer-events:none;z-index:2}
+
 @media(max-width:560px){.seasonbrief section{grid-template-columns:repeat(3,1fr)!important}.ux-context{line-height:1.7}}
 </style>""",unsafe_allow_html=True)
 
@@ -2916,18 +2927,8 @@ elif page == "Club Profile":
                          FROM official_match_evidence r JOIN visible_players p USING(canonical_id)
                          WHERE p.club=? ORDER BY Published DESC, Player""", (club,))
         reports = reports[reports.canonical_id.isin(selected_ids)]
-        coverage = {
-            "Position": roster.position.map(lambda x: safe(x,"").casefold() not in ("","unknown","not recorded","-")),
-            "Age": pd.to_numeric(roster.age, errors="coerce").gt(0),
-            "Local portrait": roster.cached_photo_path.fillna("").str.strip().ne(""),
-            "Attributes": roster.has_scouting_data.eq(1),
-        }
-        bars = []
-        for label, present in coverage.items():
-            count = int(present.sum())
-            bars.append(f'<div><div style="display:flex;justify-content:space-between;font-size:13px;gap:10px">{label}<b>{count} / {len(roster)}</b></div><div style="height:6px;background:#dfe9ee;border-radius:6px;margin-top:7px"><div style="width:{100*count/len(roster):.2f}%;height:100%;background:#14786f;border-radius:6px"></div></div></div>')
-        st.markdown('<div style="background:#f1f7f8;color:#17394b;padding:15px 20px;border-radius:14px"><b>Player data coverage &middot; Full squad</b><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:20px;margin-top:12px">' + "".join(bars) + '</div></div>',unsafe_allow_html=True)
-        st.caption("Coverage is measured across recorded players only. Squad completeness is unverified. Match selection does not establish current registration.")
+
+
         if not reports.empty:
             with st.expander(f"Official match reports | {reports.Source.nunique()} reports | {reports.canonical_id.nunique()} players"):
                 st.caption("Dates refer to publication. Named substitutes may not have played. Individual events are kept separate from season totals.")
@@ -2973,15 +2974,8 @@ elif page == "Club Profile":
         with filter_cols[2]:
             query = st.text_input("Search squad", placeholder="Player name...", key=f"club_search_{club}")
         work = pool.copy()
-        scopes = ["All records", *["Missing " + k.lower() for k in coverage]]
-        if not reports.empty:
-            scopes.append("In match reports")
-        scope = st.selectbox("Record filter", scopes, key=f"record_filter_{club}_{squad_level}")
-        if scope == "In match reports":
-            work = work[work.canonical_id.isin(reports.canonical_id)]
-        elif scope != "All records":
-            present = coverage[list(coverage)[scopes.index(scope)-1]]
-            work = work[work.canonical_id.isin(roster.loc[~present,"canonical_id"])]
+
+
         if position != "All":
             work = work[work.position == position]
         if nationality != "All":
@@ -2989,7 +2983,7 @@ elif page == "Club Profile":
         if query.strip():
             search_names=work.player_name+' '+work.name_aliases
             work = work[search_names.str.contains(query.strip(), case=False, na=False, regex=False)]
-        st.caption(f"Showing {len(work)} of {len(roster)} recorded players  |  {int(work.has_scouting_data.sum())} with attributes")
+        st.caption(f"Showing {len(work)} of {len(roster)} recorded players")
         if work.empty:
             st.info("No squad players match these filters.")
         if not work.empty:
@@ -3049,18 +3043,6 @@ elif page == "Club Profile":
             st.markdown(rows_html,unsafe_allow_html=True)
         else:
             st.caption("No players match the selection.")
-        with st.expander("Roster sources"):
-            if squad_level == 'All academy players':
-                sources = sql("""SELECT source_url, source_title, published_date, coverage
-                                 FROM roster_sources WHERE club=? ORDER BY published_date DESC""", (club,))
-            else:
-                sources = load_roster_sources(club, squad_level)
-            if sources.empty:
-                st.caption("No additional roster source is recorded for this squad.")
-            for _, source in sources.iterrows():
-                url = safe(source.source_url, "")
-                if url.startswith("https://"):
-                    st.link_button(f"Open source · {safe(source.coverage)}", url)
 
 
 elif page == "Player Profile":
@@ -3087,11 +3069,11 @@ elif page == "Player Profile":
         ranking=ranking[(ranking.phase==phase.replace('_',' ').title())&(ranking.role==role)].sort_values('score',ascending=False)
         with st.expander(f'Role shortlist · {len(ranking)} matching profiles'):
             limit=st.select_slider('Shortlist size',options=[10,15,20],value=10,key='role_shortlist_limit')
-            st.caption('Highest calculated suitability for this role among the matching recorded profiles. Coverage is separate from player ability.')
+
             names=PLAYERS.set_index('canonical_id')
             for rank,(_,candidate) in enumerate(ranking.head(limit).iterrows(),1):
                 label=names.loc[candidate.canonical_id]
-                st.button(f'{rank}. {label.player_name} · {label.club} · {candidate.score:.0f}/100',
+                st.button(f'{label.player_name} · {label.club}',
                           key=f'shortlist_{candidate.canonical_id}',on_click=set_nav,args=('Player Profile',label.club,candidate.canonical_id))
     player = PLAYERS[PLAYERS.canonical_id == canonical_id].iloc[0]
     profile_key = best_attribute_profile_key(canonical_id)
@@ -3132,10 +3114,10 @@ elif page == "Player Profile":
                 st.caption(f"Also listed as {player.name_aliases}")
             chips = [("position", position if safe(player.position, "") else "Position not listed")]
             review = DOB_REVIEW.get(canonical_id)
-            if review and review['official']:
-                st.caption(f"Date of birth confirmed by [club profile]({review['official']}).")
-            elif review:
-                st.caption("Birth dates differ across sources. Age shown uses the existing database record.")
+            if review and not review['official']:
+                st.caption("Date of birth needs confirmation.")
+
+
             parsed_age = age_number(player.age)
             if parsed_age is not None:
                 chips.append(("", f"Age {int(parsed_age)}"))
@@ -3175,15 +3157,14 @@ elif page == "Player Profile":
                         )
                 if role_tags:
                     st.markdown(f"<div class='role-identity-row'>{''.join(role_tags)}</div>", unsafe_allow_html=True)
-            tm_profile = transfermarkt_profile_url(player)
-            if tm_profile:
-                st.link_button("Open Transfermarkt profile", tm_profile, icon="↗")
+
+
             if len(chips) == 1 and parsed_age is None and nationality == "Not recorded":
                 st.caption("Additional player details are not available yet.")
 
     with st.container():
         if canonical_id == "TM:1453897":
-            st.caption("[Opta profile](https://theanalyst.com/players/7091/mclloyd-oben) / Rugby Town is recorded as a loan locally and as work experience by the [league](https://www.thenpl.co.uk/articles/player-movements-up-to-sat-13-dec-1).")
+            st.caption("The Rugby Town arrangement has been described as both a loan and work experience.")
         tabs = st.tabs(["Overview", "Technical profile", "Career", "Market", "Availability"], key=f"player_tabs_{canonical_id}", on_change="rerun")
         with tabs[0]:
             if tabs[0].open:
@@ -3193,11 +3174,11 @@ elif page == "Player Profile":
             if tabs[1].open:
                 with st.container(border=True, key="detail_dna"):
                     st.markdown("<div class='profile-section-head'>Position DNA</div>", unsafe_allow_html=True)
-                    st.caption(peer_note(canonical_id))
+
                     radar = radar_figure(canonical_id, profile_key)
                     if radar:
                         draw_chart(radar, width="stretch", config={"displayModeBar": False}, key=f"detail_radar_{canonical_id}")
-                        st.caption('Each axis is a weighted index of supporting attribute percentiles within the recorded position family. The reference line is 50. These model indicators describe tendencies, not observed match performance or a talent grade.')
+
                     else:
                         partial=recorded_profile_figure(canonical_id)
                         if partial is not None:
@@ -3216,8 +3197,8 @@ elif page == "Player Profile":
                 performances = load_history(canonical_id, "performances")
                 if performances.empty:
                     st.markdown("<div class='profile-empty'>No season record has been imported for this player yet. This is an import gap, not an indication of no appearances.</div>", unsafe_allow_html=True)
-                    if tm_profile:
-                        st.link_button("Open complete season record", tm_profile, icon="↗")
+
+
                 else:
                     for field in ("minutes", "appearances", "goals", "assists", "starts"):
                         performances[field] = pd.to_numeric(performances[field], errors="coerce")
@@ -3235,10 +3216,10 @@ elif page == "Player Profile":
                             if safe(evidence.event, ''):
                                 details += f" · {safe(evidence.event)}"
                             st.caption(details)
-                            st.link_button('Read official match report', evidence.source_url,
-                                           key=f"match_report_{canonical_id}_{evidence.published_date}")
+
+
                         if not match_facts.empty:
-                            st.dataframe(match_facts.rename(columns={'record_type':'Context','source_url':'Source'}),hide_index=True,width='stretch')
+                            st.dataframe(match_facts.drop(columns='source_url').rename(columns={'record_type':'Context'}),hide_index=True,width='stretch')
         with tabs[3]:
             if tabs[3].open:
                 st.markdown("<div class='profile-section-head'>Market value history</div>", unsafe_allow_html=True)
@@ -3329,9 +3310,8 @@ elif page == "Compare Players":
         st.info("Select at least two players to compare.")
         st.stop()
     rows = [PLAYERS[PLAYERS.canonical_id == player_id].iloc[0] for player_id in selected]
-    with st.expander("Comparison groups and sample sizes"):
-        for item in rows:
-            st.caption(f"{item.player_name} · {peer_note(item.canonical_id)}")
+
+
     keeper_flags = {is_goalkeeper(row.canonical_id) for row in rows}
     mixed_keepers = len(keeper_flags) > 1
     lanes = [role_position_codes(row.position)[0] for row in rows]
@@ -3396,7 +3376,7 @@ elif page == "Compare Players":
         item['scores']=scores
         item['coverage']={axis:(len(names),len(comparison_mapping[axis])) for axis,names in shared_rules.items()}
 
-    colors = ["#245CBB", "#AD541B", "#08786F", "#8044AC"]
+    colors = ["#245CBB", "#BE3E48", "#08786F", "#8044AC"]
     st.markdown("""<style>
     .comparison-person {border:1px solid #D9E4EB;border-radius:16px;padding:15px;background:#FFFFFF;min-height:250px;}
     .comparison-person .photo-wrap.small {width:115px;margin:0 0 12px;}
@@ -3412,16 +3392,12 @@ elif page == "Compare Players":
         facts = [safe(row.position, "Position unavailable"), safe(row.club, "Academy unavailable"),
                  safe(row.nationality, ""), f"Age {format_age(row.age)}" if format_age(row.age) not in ("—", "Unknown") else ""]
         facts = " · ".join(esc(fact) for fact in facts if fact)
-        fit = item["fit"]
-        # Partial profiles are still useful in comparison.  Do not turn a missing
-        # role-fit calculation into a failure message: the radar below simply
-        # renders the dimensions that this player actually has.
-        fit_text = f"{float(fit.score):.0f} / 100" if fit is not None else ('Partial profile' if attr_dict(row.canonical_id) else 'Roster profile')
-        coverage = f"{item['present']} of {item['required']} role indicators recorded" if item["required"] else "Available profile indicators"
+
+
         return (f"<div class='comparison-person' style='border-top:4px solid {color}'>"
                 f"{photo_html(row, 'small')}<div class='comparison-name'>{esc(row.player_name)}</div>"
-                f"<div class='comparison-sub'>{facts}</div><div class='comparison-section'>Model fit · {esc(role_name)}</div>"
-                f"<div class='comparison-fit' style='color:{color}'>{esc(fit_text)}</div><div class='comparison-note'>{esc(coverage)}</div></div>")
+                f"<div class='comparison-sub'>{facts}</div></div>")
+
 
     if len(rows) == 2:
         left, center, right = st.columns([1, 1.7, 1], gap="medium")
@@ -3443,15 +3419,8 @@ elif page == "Compare Players":
         elif not axis_order or not any(item["scores"] for item in profile_data):
             st.info("No supported radar dimensions are available for the selected players.")
         else:
-            if len(profile_data) == 2:
-                a, b = profile_data
-                gaps = [(axis, a["scores"][axis] - b["scores"][axis]) for axis in axis_order
-                        if a["scores"].get(axis) is not None and b["scores"].get(axis) is not None]
-                if gaps:
-                    axis, delta = max(gaps, key=lambda pair: abs(pair[1]))
-                    if abs(delta) >= 1:
-                        lead = a if delta > 0 else b
-                        st.markdown(f"<div class='readout'><span class='key'>Largest model gap</span><span>{esc(axis)} · <b>{esc(lead['row'].player_name)} +{abs(delta):.0f}</b></span></div>",unsafe_allow_html=True)
+
+
             fig = go.Figure()
             for i, item in enumerate(profile_data):
                 scores = item["scores"]
@@ -3469,22 +3438,7 @@ elif page == "Compare Players":
                            angularaxis=dict(gridcolor="#DCE6F0", tickfont=dict(size=11, color=NAVY))),
                 legend=dict(orientation="h", y=-.12))
             draw_chart(fig, width="stretch", config={"displayModeBar": False}, key="comparison_role_radar")
-            st.caption('Every axis uses the same contributing indicators for all selected players, normalized to 0–100. Only shared measurements enter the comparison. Role scores describe suitability within each recorded positional peer group.')
-            with st.expander('Comparison basis'):
-                for axis,names in shared_rules.items():st.caption(f"{axis} · {', '.join(names)}")
 
-    st.markdown("<div class='profile-section-head' style='margin-top:1rem'>Profile coverage</div>", unsafe_allow_html=True)
-    coverage_cols = st.columns(len(profile_data))
-    for col, item in zip(coverage_cols, profile_data):
-        with col:
-            if item["required"]:
-                fraction = item["present"] / item["required"]
-                st.markdown(f"**{esc(item['row'].player_name)}** · {item['present']} / {item['required']}")
-                st.progress(min(1.0, fraction))
-                st.caption("Recorded role indicators")
-            else:
-                st.markdown(f"**{esc(item['row'].player_name)}**")
-                st.caption("Available profile indicators")
 
     st.markdown("<div class='profile-section-head' style='margin-top:1rem'>Key comparison</div>", unsafe_allow_html=True)
     if mixed_keepers:
@@ -3498,26 +3452,20 @@ elif page == "Compare Players":
                 numbers = [item["scores"][axis] for item in profile_data]
                 return max(numbers)-min(numbers)
             common_axes.sort(key=score_range, reverse=True)
-            st.caption("Shared dimensions on a 0–100 scale, ordered by the gap between highest and lowest scores.")
+
             def comparison_matrix(dims):
                 names = "".join(f'<b style="color:{colors[i]}">{esc(item["row"].player_name)}</b>' for i,item in enumerate(profile_data))
-                body = f'<div class="ux-grid"><b>Dimension</b>{names}<b>Gap</b></div>'
+                body = f'<div class="ux-grid"><b>Dimension</b>{names}</div>'
                 for axis in dims:
                     cells = ""
                     for i,item in enumerate(profile_data):
                         value = item["scores"][axis]
-                        cells += f'<div class="ux-score"><div><i style="width:{max(0,min(100,value))}%;background:{colors[i]}"></i></div><b>{value:.1f}</b></div>'
-                    body += f'<div class="ux-grid"><span>{esc(axis)}</span>{cells}<b>{score_range(axis):.1f}</b></div>'
+                        cells += f'<div class="ux-score"><i tabindex="0" aria-label="{esc(item["row"].player_name)} {esc(axis)} {value:.1f}" data-value="{value:.1f}" style="width:{max(0,min(100,value))}%;background:{colors[i]}"></i></div>'
+                    body += f'<div class="ux-grid"><span>{esc(axis)}</span>{cells}</div>'
+
+
                 st.markdown(f'<div class="ux-matrix" style="--players:{len(profile_data)}">{body}</div>',unsafe_allow_html=True)
             comparison_matrix(common_axes[:5])
             if len(common_axes)>5:
                 with st.expander(f"Other shared dimensions ({len(common_axes)-5})"):
                     comparison_matrix(common_axes[5:])
-            st.caption("These are supported profile dimensions, not match statistics or an overall player ranking.")
-    with st.expander("Player details and links"):
-        for item in profile_data:
-            row = item["row"]
-            st.markdown(f"**{esc(row.player_name)}** · {esc(safe(row.club))} · {esc(safe(row.position))}")
-            url = transfermarkt_profile_url(row)
-            if url:
-                st.link_button(f"Open {safe(row.player_name)} profile", url)
