@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import usage_events
 import html
 import hashlib
 import json
@@ -1327,7 +1328,7 @@ def report_button(kind, people, *args):
     label = "player" if kind=="player" else "comparison"
     names = "-vs-".join(re.sub(r"[^A-Za-z0-9]+", "-", p["name"]).strip("-")[:36] for p in people)
     payload = people[0] if kind=="player" else people
-    st.download_button(f"Download {label} report (PDF)", data=partial(build_pdf, kind, payload, *args),
+    st.download_button(f"Download {label} report (PDF)", data=partial(usage_events.make_report, build_pdf, usage, kind, payload, *args),
                        file_name=f"{label}-{names}.pdf", mime="application/pdf", on_click="ignore",
                        icon=":material/download:", key=f"download_{kind}_pdf")
 
@@ -2503,6 +2504,8 @@ with st.container(key="app_top_nav"):
 
 selected_position="All positions"
 selected_role_filter=""
+usage = usage_events.configure(st)
+usage_events.record(st, usage, "page_viewed", page=page)
 if page != "Academy Directory":
     selected_position,selected_role_filter=render_global_filters()
 
@@ -2734,6 +2737,8 @@ if page == "Academy Directory":
                             selected_squads |= shown[column] > 0
                     shown = shown[selected_squads]
                 shown = shown.sort_values("club")
+                if len(shown) != len(directory):
+                    usage_events.record(st, usage, "directory_filtered", result_count=len(shown))
 
                 with st.container(key="directory_list"):
                     st.markdown(f"<div class='directory-list-head'>Academies ({len(shown)})<span>A–Z</span></div>", unsafe_allow_html=True)
@@ -2986,6 +2991,7 @@ elif page == "Club Profile":
     if 'All academy players' in squad_options:
         st.caption('The combined list includes all recorded players once. Team tabs use recorded squad membership; a player may appear in more than one squad.')
     roster = load_team_players(club, squad_level)
+    usage_events.record(st, usage, "academy_viewed", academy=club, category=str(selected_category), squad=squad_level)
     if squad_level in ('U18','All academy players'):
         cup = sql('SELECT fixture_date AS Date, name AS Player, role AS Selection, number AS Shirt, url AS Source FROM cup_listings_v4 WHERE club=? ORDER BY fixture_date DESC,url,ordinal', (club,))
         if not cup.empty:
@@ -3246,6 +3252,8 @@ elif page == "Player Profile":
         if canonical_id == "TM:1453897":
             st.caption("The Rugby Town arrangement has been described as both a loan and work experience.")
         tabs = st.tabs(["Overview", "Technical profile", "Career", "Market", "Availability"], key=f"player_tabs_{canonical_id}", on_change="rerun")
+        usage_events.record(st, usage, "profile_viewed", marker=canonical_id, category=str(player.academy_category),
+                            position_group=position_group(player.position), section=next((name for name, tab in zip(["Overview","Technical profile","Career","Market","Availability"],tabs) if tab.open),"Overview"))
         with tabs[0]:
             if tabs[0].open:
                 season_board(canonical_id, load_history(canonical_id, "performances"), compact=True)
@@ -3457,6 +3465,7 @@ elif page == "Compare Players":
         item['coverage']={axis:(len(names),len(comparison_mapping[axis])) for axis,names in shared_rules.items()}
 
     colors = ["#245CBB", "#BE3E48", "#08786F", "#8044AC"]
+    usage_events.record(st, usage, "comparison_viewed", marker=tuple(selected), players_count=len(selected), phase=phase_label, role=role_name)
     with control_cols[2]:
         people = [report_person(item["row"],item["scores"],colors[i]) for i,item in enumerate(profile_data)]
         report_button("comparison",people,phase_label,role_name,[] if mixed_keepers else axis_order)
