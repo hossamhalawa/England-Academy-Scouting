@@ -1284,6 +1284,106 @@ def radar_figure(canonical_id: str, profile_key: str | None = None) -> go.Figure
     return figure
 
 
+def season_order(value):
+    year = safe(value, "").split("/")[0]
+    return (int(year) + (2000 if len(year)==2 else 0) if year.isdigit() else -1, safe(value))
+
+
+def season_board(cid, records, compact=False):
+    if records.empty:
+        return
+    records = records.copy()
+    for field in ("minutes","appearances","starts","goals","assists"):
+        records[field] = pd.to_numeric(records[field],errors="coerce")
+    seasons = season_summary(records)
+    seasons["season"] = seasons.season.map(lambda s: safe(s, "Undated"))
+    labels = sorted(seasons.season, key=season_order, reverse=True)
+    seasons = seasons.set_index("season").loc[labels]
+    fields = dict(minutes="Minutes", appearances="Apps", starts="Starts", goals="Goals", assists="Assists")
+    if compact:
+        selected = labels[0]
+    else:
+        left, right = st.columns([2, 1], vertical_alignment="center")
+        left.markdown("<div class='profile-section-head'>Season performance</div>", unsafe_allow_html=True)
+        selected = right.selectbox("Season", labels, key=f"career_season_{cid}")
+    row = seasons.loc[selected]
+    detail = records[records.season.map(lambda s: safe(s, "Undated")) == selected]
+    comps = detail[detail.record_scope == "Competition record"]
+    total = comps.competition.str.fullmatch("total|all competitions|overall", case=False, na=False)
+    contributing = comps[total].head(1) if total.any() else comps
+    notes = []
+    for key, label in fields.items():
+        if not contributing.empty and contributing[key].isna().any() and pd.notna(row[key]):
+            notes.append(label)
+    def fmt(x):
+        return f"{x:,.0f}" if pd.notna(x) else "&mdash;"
+    cells = "".join(f"<div><small>{label}</small><b>{fmt(row[key])}</b></div>" for key,label in fields.items())
+    title = "Latest record" if compact else "Selected season"
+    context = esc(row.scope)
+    if notes:
+        context += " &middot; Partial figures: " + ", ".join(notes)
+    st.markdown(f"""<style>
+    .seasonbrief{{background:#113442;color:#f6fbff;border-radius:15px;padding:18px 22px;margin:4px 0 12px}}
+    .seasonbrief .slabel{{position:static;background:none;height:auto;display:flex;justify-content:space-between;flex-wrap:wrap;color:#ace4db;font-size:13px}}
+    .seasonbrief section{{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-top:12px}}
+    .seasonbrief small{{color:#c3d6df;display:block;font-size:12px}}
+    .seasonbrief b{{color:white;font-size:clamp(17px,2vw,28px);font-variant-numeric:tabular-nums}}
+    .seasonbrief section div:first-child b{{color:#82e4ce}}
+    </style><div class="seasonbrief"><div class="slabel"><strong>{title} &nbsp; {esc(selected)}</strong><span>{context}</span></div><section>{cells}</section></div>""",unsafe_allow_html=True)
+    if compact:
+        return
+    if len(labels)>1:
+        available = [k for k in fields if seasons[k].notna().any()]
+        if available:
+            metric = st.radio("Compare recorded seasons", available, format_func=fields.get,
+                              horizontal=True, key=f"season_metric_{cid}")
+            series = seasons[metric].iloc[::-1]
+            fig = go.Figure(go.Bar(x=series.index, y=series, width=.52,
+                marker_color=["#10776e" if x==selected else "#91abbc" for x in series.index],
+                text=[fmt(v) for v in series], textposition="outside", cliponaxis=False,
+                customdata=seasons.loc[series.index,"scope"],
+                hovertemplate="%{x} &middot; %{customdata}<br>"+fields[metric]+" %{y:,.0f}<extra></extra>"))
+            fig.update_layout(height=218,margin=dict(t=26,b=26,l=6,r=6),paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",xaxis=dict(type="category",fixedrange=True),
+                yaxis=dict(visible=False,range=[0,max(1,series.max()*1.22)],fixedrange=True))
+            draw_chart(fig,width="stretch",config={"displayModeBar":False},key=f"seasons_{cid}")
+            missing = [s for s,v in series.items() if pd.isna(v)]
+            st.caption("Teal marks the selected season. Competition coverage and season length may differ." +
+                       (" Unreported: " + ", ".join(missing) if missing else ""))
+    st.markdown("**Competition breakdown**")
+    table = detail[["competition","club",*fields,"record_scope"]].rename(columns={
+        **fields,"club":"Club","competition":"Competition","record_scope":"Coverage"})
+    st.dataframe(table,hide_index=True,width="stretch",column_config={
+        "Minutes":st.column_config.ProgressColumn("Minutes",min_value=0,max_value=max(1,detail.minutes.max()),format="%d")})
+    st.caption("Blank or dashed values are unreported. Published totals take precedence over component rows. Partial contexts are kept separate from competition totals.")
+
+
+def journey_board(transfers):
+    st.markdown("<div class='profile-section-head'>Club journey</div>",unsafe_allow_html=True)
+    if transfers.empty:
+        st.caption("No club movements documented.")
+        return
+    kinds = {"interner transfer":"Internal move","end of loan":"Loan return","loan transfer":"Loan",
+             "free transfer":"Free transfer","?":"Fee unknown","":"Terms unreported","-":"Terms unreported"}
+    timeline = []
+    for move in transfers.itertuples():
+        fee = safe(move.fee,"")
+        kind = kinds.get(fee.lower(),fee)
+        date = pd.to_datetime(move.transfer_date,errors="coerce")
+        stamp = date.strftime("%d %b %Y") if pd.notna(date) else safe(move.season,"Undated")
+        age = f" &middot; Age {int(move.age_at_transfer)}" if pd.notna(move.age_at_transfer) else ""
+        tone = "#11695f" if kind in ("Loan","Loan return") else "#475d72"
+        timeline.append(f'<div class="moveitem"><div><small>{esc(stamp)}{age}</small><strong>{esc(safe(move.from_club,"Unknown origin"))} <span>&rarr;</span> {esc(safe(move.to_club,"Unknown destination"))}</strong></div><em style="color:{tone}">{esc(kind)}</em></div>')
+    st.markdown("""<style>
+    .moveitem{position:relative;border-left:2px solid #c2d9da;margin-left:8px;padding:10px 6px 16px 22px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+    .moveitem:before{content:"";position:absolute;left:-6px;top:17px;width:10px;height:10px;border-radius:50%;background:#147d73;box-shadow:0 0 0 4px #e2f4ef}
+    .moveitem small{display:block;color:#65768b;margin-bottom:4px}
+    .moveitem span{margin:0 8px;color:#147d73}
+    .moveitem em{font:600 12px sans-serif;padding:6px 12px;border-radius:20px;background:#edf4f6}
+    </style>"""+"".join(timeline),unsafe_allow_html=True)
+
+
+
 def match_profile_figure(canonical_id: str) -> go.Figure | None:
     """A factual match-record visual for players without technical attributes.
 
@@ -1293,7 +1393,8 @@ def match_profile_figure(canonical_id: str) -> go.Figure | None:
     records = load_history(canonical_id, "performances")
     if records.empty:
         return None
-    totals=season_summary(records).sort_values('season',ascending=False).iloc[0]
+    summary = season_summary(records)
+    totals = summary.loc[max(summary.index,key=lambda i: season_order(summary.at[i,'season']))]
     fig=make_subplots(rows=1,cols=3,subplot_titles=('Participation','Minutes','Attacking output'),horizontal_spacing=.10)
     for col,fields in [(1,['appearances','starts']),(2,['minutes']),(3,['goals','assists'])]:
         available=[(field.title(),totals[field]) for field in fields if pd.notna(totals[field])]
@@ -2994,6 +3095,7 @@ elif page == "Player Profile":
         tabs = st.tabs(["Overview", "Technical profile", "Career", "Market", "Availability"], key=f"player_tabs_{canonical_id}", on_change="rerun")
         with tabs[0]:
             if tabs[0].open:
+                season_board(canonical_id, load_history(canonical_id, "performances"), compact=True)
                 render_player_canvas(canonical_id)
         with tabs[1]:
             if tabs[1].open:
@@ -3020,18 +3122,6 @@ elif page == "Player Profile":
             if tabs[2].open:
                 transfers = load_history(canonical_id, "transfers").sort_values("transfer_date", ascending=False, na_position="last")
                 performances = load_history(canonical_id, "performances")
-                st.markdown("<div class='profile-section-head'>Club journey</div>", unsafe_allow_html=True)
-                if transfers.empty:
-                    st.markdown("<div class='profile-empty'>No club-movement events have been imported for this player yet.</div>", unsafe_allow_html=True)
-                else:
-                    for _, move in transfers.iterrows():
-                        date = safe(move.transfer_date, safe(move.season, "Date not listed"))
-                        from_club = safe(move.from_club, "Club not listed")
-                        to_club = safe(move.to_club, "Club not listed")
-                        with st.container(border=True, key=f"detail_journey_{move.name}"):
-                            st.markdown(f"**{esc(from_club)}**　→　**{esc(to_club)}**")
-                            st.caption(f"{date} · {safe(move.fee, 'Fee not listed')} · {safe(move.age_at_transfer, 'Age not listed')}")
-                st.markdown("<div class='profile-section-head' style='margin-top:1.2rem'>Season record</div>", unsafe_allow_html=True)
                 if performances.empty:
                     st.markdown("<div class='profile-empty'>No season record has been imported for this player yet. This is an import gap, not an indication of no appearances.</div>", unsafe_allow_html=True)
                     if tm_profile:
@@ -3039,29 +3129,8 @@ elif page == "Player Profile":
                 else:
                     for field in ("minutes", "appearances", "goals", "assists", "starts"):
                         performances[field] = pd.to_numeric(performances[field], errors="coerce")
-                    match_profile = match_profile_figure(canonical_id)
-                    if match_profile:
-                        with st.container(border=True, key="detail_minutes"):
-                            st.markdown("<div class='profile-section-head'>Match profile</div>", unsafe_allow_html=True)
-                            draw_chart(match_profile, width="stretch", config={"displayModeBar": False}, key=f"match_profile_{canonical_id}")
-                            st.caption("This visual uses only recorded appearances, starts, minutes, goals and assists. It is not a technical-scoring radar.")
-                    season_data = season_summary(performances)
-                    chart_field = "minutes" if season_data.minutes.notna().any() else "appearances"
-                    chart_title = "Minutes" if chart_field == "minutes" else "Appearances"
-                    chart_values = season_data[chart_field]
-                    figure = go.Figure(go.Bar(x=season_data.season, y=chart_values, marker_color=BURGUNDY,
-                                              text=chart_values, textposition="outside"))
-                    figure.update_layout(height=300, margin=dict(l=10, r=10, t=20, b=15),
-                                         yaxis=dict(gridcolor=BORDER, title=chart_title), xaxis_title="Season",
-                                         paper_bgcolor=SURFACE, plot_bgcolor=SURFACE)
-                    draw_chart(figure, width="stretch", config={"displayModeBar": False})
-                    show_count = lambda value: str(int(value)) if pd.notna(value) else "—"
-                    for _, season in season_data.sort_values("season", ascending=False).iterrows():
-                        with st.expander(f"{safe(season.season)} · {show_count(season.appearances)} apps · {show_count(season.goals)} goals · {show_count(season.assists)} assists"):
-                            season_rows = performances[performances.season == season.season]
-                            st.caption(season.scope)
-                            for _, record in season_rows.iterrows():
-                                st.caption(f"{safe(record.competition, 'Competition not listed')} · {safe(record.club, 'Club not listed')} · {show_count(record.appearances)} apps · {show_count(record.minutes)} minutes · {show_count(record.goals)} goals · {show_count(record.assists)} assists · {record.record_scope}")
+                    season_board(canonical_id, performances)
+                journey_board(transfers)
                 match_facts=sql('SELECT season,competition,metric,value,record_type,source_url FROM category3_v51_performance_facts WHERE canonical_id=?',(canonical_id,))
                 official_match_facts=sql('''SELECT published_date,match_title,competition,role,event,source_url
                     FROM official_match_evidence WHERE canonical_id=? ORDER BY published_date DESC''',(canonical_id,))
