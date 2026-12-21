@@ -1301,6 +1301,85 @@ def radar_figure(canonical_id: str, profile_key: str | None = None) -> go.Figure
     return figure
 
 
+def report_person(row, scores, color):
+    cid = row.canonical_id
+    path = PureWindowsPath(safe(row.get("cached_photo_path"), "")).name
+    photo = ROOT / "data" / "player_photos" / path
+    allowed = (path and path not in SHARED_PORTRAITS and photo.is_file()
+               and cid not in ambiguous_cached_photo_ids(database_revision()))
+    age = format_age(row.age)
+    age_label = f"Age {age}" if age not in ("—", "Unknown") else ""
+    foot = safe(row.foot, "")
+    country = safe(row.nationality, "")
+    second = safe(row.second_nationality, "")
+    if second and country.endswith(" "+second):
+        country = country[:-len(second)].strip() + " / " + second
+    details = [age_label, country, format_height(row.height),
+               f"{foot.title()} foot" if foot else ""]
+    return dict(name=safe(row.player_name), club=safe(row.club), position=safe(row.position),
+                photo=str(photo) if allowed else None, scores=dict(scores), color=color,
+                details="   /   ".join(x for x in details if x and x != "—"), age=age_label)
+
+
+def report_button(kind, people, *args):
+    from functools import partial
+    from scouting_reports import build_pdf
+    label = "player" if kind=="player" else "comparison"
+    names = "-vs-".join(re.sub(r"[^A-Za-z0-9]+", "-", p["name"]).strip("-")[:36] for p in people)
+    payload = people[0] if kind=="player" else people
+    st.download_button(f"Download {label} report (PDF)", data=partial(build_pdf, kind, payload, *args),
+                       file_name=f"{label}-{names}.pdf", mime="application/pdf", on_click="ignore",
+                       icon=":material/download:", key=f"download_{kind}_pdf")
+
+
+def player_report_button(player, fits):
+    cid = player.canonical_id
+    person = report_person(player, radar_scores(cid) or {}, "#245CBB")
+    def show_count(value):
+        return f"{value:,.0f}" if pd.notna(value) else chr(8212)
+    records = load_history(cid, "performances").copy()
+    season = ["No season record"] + ["—"]*5
+    competitions = []
+    if not records.empty:
+        fields = ["minutes","appearances","starts","goals","assists"]
+        for f in fields:
+            records[f] = pd.to_numeric(records[f], errors="coerce")
+        summary = season_summary(records)
+        summary["season"] = summary.season.map(lambda x: safe(x, "Undated"))
+        chosen = st.session_state.get(f"career_season_{cid}")
+        if chosen not in summary.season.values:
+            chosen = max(summary.season, key=season_order)
+        row = summary[summary.season==chosen].iloc[0]
+        detail = records[records.season.map(lambda x: safe(x, "Undated"))==chosen]
+        comps = detail[detail.record_scope=="Competition record"]
+        total = comps.competition.str.fullmatch("total|all competitions|overall",case=False,na=False)
+        used = comps[total].head(1) if total.any() else comps
+        partial = any(pd.notna(row[f]) and used[f].isna().any() for f in fields)
+        scope = "Partial figures" if partial else row.scope
+        season = [f"{chosen}   /   {scope}"] + [show_count(row[f]) for f in fields]
+        for _, r in detail.sort_values(["minutes","appearances"], ascending=False).head(4).iterrows():
+            competitions.append([safe(r.competition)] + [show_count(r[f]) for f in fields])
+    roles = []
+    if not fits.empty:
+        for phase, label in [("In Possession","With the ball"),("Out Of Possession","Without the ball")]:
+            best = fits[fits.phase==phase].sort_values("score",ascending=False)
+            if not best.empty:
+                roles.append((label, best.iloc[0].role))
+    moves = []
+    history = load_history(cid,"transfers").sort_values(["season","transfer_date"],ascending=False,na_position="last")
+    for r in history.head(3).itertuples():
+        dt = pd.to_datetime(r.transfer_date,errors="coerce")
+        label = {"end of loan":"Loan return","loan transfer":"Loan","interner transfer":"Internal move",
+                 "free transfer":"Free transfer"}.get(safe(r.fee,"").lower(),"Move")
+        if pd.notna(dt) and dt>pd.Timestamp.today().normalize():
+            label = "Scheduled: " + label
+        moves.append((safe(r.transfer_date,safe(r.season)),f"{safe(r.from_club)}  to  {safe(r.to_club)}",label))
+    report_button("player",[person],season,competitions,moves,roles)
+
+
+
+
+
 def season_order(value):
     year = safe(value, "").split("/")[0]
     return (int(year) + (2000 if len(year)==2 else 0) if year.isdigit() else -1, safe(value))
@@ -3159,6 +3238,7 @@ elif page == "Player Profile":
                     st.markdown(f"<div class='role-identity-row'>{''.join(role_tags)}</div>", unsafe_allow_html=True)
 
 
+            player_report_button(player, header_roles)
             if len(chips) == 1 and parsed_age is None and nationality == "Not recorded":
                 st.caption("Additional player details are not available yet.")
 
@@ -3377,6 +3457,10 @@ elif page == "Compare Players":
         item['coverage']={axis:(len(names),len(comparison_mapping[axis])) for axis,names in shared_rules.items()}
 
     colors = ["#245CBB", "#BE3E48", "#08786F", "#8044AC"]
+    with control_cols[2]:
+        people = [report_person(item["row"],item["scores"],colors[i]) for i,item in enumerate(profile_data)]
+        report_button("comparison",people,phase_label,role_name,[] if mixed_keepers else axis_order)
+
     st.markdown("""<style>
     .comparison-person {border:1px solid #D9E4EB;border-radius:16px;padding:15px;background:#FFFFFF;min-height:250px;}
     .comparison-person .photo-wrap.small {width:115px;margin:0 0 12px;}
