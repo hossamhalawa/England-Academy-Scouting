@@ -51,7 +51,8 @@ def populate(db, path, history, presets):
         for table,cols in TABLES.items():
             db.execute(f"CREATE TABLE {table}({cols})")
             marks = ",".join("?"*len(cols.split(",")))
-            db.executemany(f"INSERT INTO {table} VALUES ({marks})", source.execute(f"SELECT {cols} FROM {table}"))
+            source_table = "reviewed_performances" if table=="performances" else table
+            db.executemany(f"INSERT INTO {table} VALUES ({marks})", source.execute(f"SELECT {cols} FROM {source_table}"))
             if table!="clubs":
                 db.execute(f"DELETE FROM {table} WHERE canonical_id NOT IN (SELECT canonical_id FROM players)")
         db.commit()

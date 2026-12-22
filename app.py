@@ -623,7 +623,14 @@ def load_history(canonical_id: str, table: str) -> pd.DataFrame:
     allowed = {"performances", "transfers", "injuries", "market_values"}
     if table not in allowed:
         return pd.DataFrame()
-    base = sql(f"SELECT * FROM {table} WHERE canonical_id=?", (canonical_id,)).drop(columns=["canonical_id", "record_key"], errors="ignore")
+    source_table = "reviewed_performances" if table=="performances" else table
+    base = sql(f"SELECT * FROM {source_table} WHERE canonical_id=?", (canonical_id,)).drop(columns=["canonical_id"], errors="ignore")
+    if table=="performances" and not base.empty:
+        # Distinguish unnamed teams when a player represented more than one in a competition.
+        separate = base.club.fillna("").eq("") & base.duplicated(["season","competition","club"],keep=False)
+        if separate.any():
+            base.loc[separate,"club"] = "Team " + (base[separate].groupby(["season","competition"]).cumcount()+1).astype(str)
+    base = base.drop(columns=["record_key"],errors="ignore")
     if table != "performances":
         return base
     staged = sql('SELECT * FROM category3_v51_performance_facts WHERE canonical_id=?',(canonical_id,))
@@ -1415,26 +1422,34 @@ def season_board(cid, records, compact=False):
     def fmt(x):
         return f"{x:,.0f}" if pd.notna(x) else "&mdash;"
     cells = "".join(f"<div><small>{label}</small><b>{fmt(row[key])}</b></div>" for key,label in fields.items())
-    title = "Latest record" if compact else "Selected season"
     context = esc(row.scope)
     if notes:
-        context += " &middot; Partial figures: " + ", ".join(notes)
-    st.markdown(f"""<style>
-    .seasonbrief{{background:#16384c;color:#f6fbff;border-radius:10px;padding:18px 22px;margin:4px 0 12px}}
-    .seasonbrief .slabel{{position:static;background:none;height:auto;display:flex;justify-content:space-between;flex-wrap:wrap;color:#ace4db;font-size:13px}}
-    .seasonbrief section{{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-top:12px}}
-    .seasonbrief small{{color:#c3d6df;display:block;font-size:12px}}
-    .seasonbrief b{{color:white;font-size:clamp(17px,2vw,28px);font-variant-numeric:tabular-nums}}
-    .seasonbrief section div:first-child b{{color:#82e4ce}}
-    </style><div class="seasonbrief"><div class="slabel"><strong>{title} &nbsp; {esc(selected)}</strong><span>{context}</span></div><section>{cells}</section></div>""",unsafe_allow_html=True)
+        context += " · Partial figures: " + ", ".join(notes)
+    involvement=""
     if not contributing.empty and "Apps" not in notes and pd.notna(row.appearances) and row.appearances>0:
-        parts = []
+        items=[]
         if pd.notna(row.starts) and "Starts" not in notes and 0<=row.starts<=row.appearances:
-            parts.append(f"<b>{row.starts:g} of {row.appearances:g}</b> appearances as a starter")
+            rate=row.starts/row.appearances
+            items.append(f"<span><b>{rate:.0%}</b> start rate</span><div class='start-track'><i style='width:{100*rate:.2f}%'></i></div>")
         if pd.notna(row.minutes) and "Minutes" not in notes:
-            parts.append(f"<b>{row.minutes/row.appearances:.1f}</b> min per appearance")
-        if parts:
-            st.markdown('<div class="ux-context">'+' &nbsp; &middot; &nbsp; '.join(parts)+'</div>',unsafe_allow_html=True)
+            items.append(f"<span><b>{row.minutes/row.appearances:.1f}</b> min per appearance</span>")
+        if items:
+            involvement="<div class='involve'>"+"".join(items)+"</div>"
+    st.markdown(f"""<style>
+    .seasonbrief{{border:1px solid #d9e5ed;border-radius:14px;padding:15px 21px;background:white;color:#183951;margin:0 0 8px}}
+    .seasonbrief .slabel{{position:static;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px;background:transparent;color:#567085;font-size:.83rem}}
+    .seasonbrief strong{{color:#183951;font-size:1rem}}
+    .seasonbrief section{{display:grid;grid-template-columns:1.2fr repeat(4,1fr);margin:12px 0 8px}}
+    .seasonbrief section div+div{{border-left:1px solid #e4ebf1;padding-left:18%}}
+    .seasonbrief small{{display:block;color:#526c81;font-size:.83rem}}
+    .seasonbrief section b{{display:block;color:#143956;font-size:clamp(18px,2vw,27px);font-weight:700;font-variant-numeric:tabular-nums;line-height:1.25}}
+    .seasonbrief section div:first-child b{{color:#047568}}
+    .seasonbrief .involve{{display:flex;gap:12px;align-items:center;flex-wrap:wrap;border-top:1px solid #edf2f6;padding-top:10px;color:#4b677c;font-size:.85rem}}
+    .seasonbrief .involve b{{color:#1a415d}}
+    .seasonbrief .start-track{{height:7px;border-radius:6px;background:#e3edf2;flex:1;min-width:55px;max-width:230px;margin-right:10px}}
+    .seasonbrief .start-track i{{display:block;background:#13887a;height:100%;border-radius:6px}}
+    @media(max-width:600px){{.seasonbrief{{padding:12px}}.seasonbrief section div+div{{padding-left:8%}}.seasonbrief small{{font-size:.71rem}}.seasonbrief .start-track{{max-width:100px}}}}
+    </style><div class="seasonbrief"><div class="slabel"><strong>Season &nbsp; {esc(selected)}</strong><span>{context}</span></div><section>{cells}</section>{involvement}</div>""",unsafe_allow_html=True)
     if compact:
         return
     def period_kind(label):
@@ -1895,25 +1910,24 @@ def profile_fingerprint_figure(canonical_id: str) -> go.Figure | None:
     peers = peers.dropna(thresh=max(3, len(labels) - 1))
     if peers.empty:
         return None
-    if len(peers) > 150:
-        peers = peers.sample(150, random_state=42)
-    x = list(range(len(labels)))
-    fig = go.Figure()
-    for _, row in peers.iterrows():
-        observed_x = [index for index, value in enumerate(row.tolist()) if pd.notna(value)]
-        observed_y = [row.iloc[index] for index in observed_x]
-        if len(observed_x) >= 3:
-            fig.add_trace(go.Scatter(x=observed_x, y=observed_y, mode="lines", line=dict(color="rgba(92,124,153,.075)", width=1), hoverinfo="skip", showlegend=False))
-    fig.add_trace(go.Scatter(x=x, y=[scores[label] for label in labels], mode="lines+markers", name="Selected player",
-        line=dict(color=BURGUNDY, width=3.2), marker=dict(size=11, color=BURGUNDY, line=dict(color="white", width=2)),
-        text=[f"<b>{esc(label)}</b><br>Positional index: {scores[label]:.0f}" for label in labels], hovertemplate="%{text}<extra></extra>"))
-    fig.update_traces(selector=dict(name="Selected player"), mode="lines+markers+text",
-        texttemplate="<b>%{y:.0f}</b>", textposition=["bottom center" if v>80 else "top center" for v in scores.values()],
-        textfont=dict(color="#153F87",size=13),cliponaxis=False)
-    fig.add_hline(y=50, line=dict(color="#617B93", dash="dot", width=1.3), annotation_text="", annotation_position="bottom right", annotation_font=dict(size=10,color=MUTED))
-    fig.update_layout(height=480, margin=dict(l=12,r=12,t=20,b=64), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-        xaxis=dict(tickmode="array", tickvals=x, ticktext=labels, tickangle=-24, showgrid=False, zeroline=False, tickfont=dict(size=11,color=NAVY)),
-        yaxis=dict(range=[0,100], tickvals=[0,25,50,75,100], tickfont=dict(size=11,color=MUTED), automargin=True, gridcolor="#DCE6F0", zeroline=False), showlegend=False)
+    peers = peers.drop(index=canonical_id,errors="ignore")
+    if len(peers)<8:
+        return None
+    x=list(range(len(labels)))
+    fig=go.Figure()
+    for quantile in (.25,.75):
+        fig.add_scatter(x=x,y=peers.quantile(quantile).tolist(),mode="lines",
+                        line=dict(width=0),fill="tonexty" if quantile==.75 else None,
+                        fillcolor="rgba(121,157,177,.18)",hoverinfo="skip",showlegend=False)
+    fig.add_scatter(x=x,y=peers.median().tolist(),mode="lines",line=dict(color="#8198ab",dash="dot",width=1.6),
+                    hoverinfo="skip",showlegend=False)
+    fig.add_scatter(x=x,y=[scores[k] for k in labels],mode="lines+markers",name="Selected player",
+                    line=dict(color="#2159AF",width=3),marker=dict(size=11,color="#2159AF",line=dict(color="white",width=2)),
+                    showlegend=False,hoverinfo="skip")
+    fig.update_layout(height=460,margin=dict(l=22,r=22,t=12,b=50),paper_bgcolor="rgba(0,0,0,0)",plot_bgcolor="rgba(0,0,0,0)",
+        xaxis=dict(tickmode="array",tickvals=x,ticktext=[k.replace(" ","<br>",1) for k in labels],tickangle=0,
+                   tickfont=dict(size=11,color=NAVY),zeroline=False,showgrid=False,automargin=True),
+        yaxis=dict(range=[0,100],showticklabels=False,gridcolor="#eef3f6",zeroline=False))
     return fig
 
 
@@ -2076,10 +2090,14 @@ def render_player_canvas(canonical_id: str) -> None:
             st.markdown("<div class='profile-empty'>There is not enough recorded evidence to render this view yet.</div>", unsafe_allow_html=True)
         return
 
-    st.markdown("<div class='profile-section-head'>Scouting analysis board</div>", unsafe_allow_html=True)
+    ordered_traits = sorted(supported,key=supported.get,reverse=True)
+    if supported[ordered_traits[0]] > supported[ordered_traits[-1]]:
+        st.markdown(f"""<div style="display:flex;flex-wrap:wrap;gap:10px 32px;padding:6px 0 12px;color:#334f67;font-size:.93rem">
+        <span>Strongest area &nbsp; <b style="color:#06776d">{esc(ordered_traits[0])}</b></span>
+        <span>Watch on video &nbsp; <b style="color:#1a4168">{esc(ordered_traits[-1])}</b></span></div>""",unsafe_allow_html=True)
 
 
-    main, side = st.columns([1.62, 1], gap="medium")
+    main, side = st.columns([1.25, 1], gap="medium")
     with main:
         with st.container(border=True, key="fingerprint_panel"):
             header, action = st.columns([4, 1])
@@ -2089,9 +2107,9 @@ def render_player_canvas(canonical_id: str) -> None:
                 st.rerun()
             chart = profile_fingerprint_figure(canonical_id)
             if chart:
-                chart.update_layout(height=250, margin=dict(l=32, r=22, t=15, b=48))
+                chart.update_layout(height=238, margin=dict(l=30,r=30,t=10,b=48))
                 draw_chart(chart, width="stretch", config={"displayModeBar": False}, key=f"canvas_fingerprint_{canonical_id}")
-                st.caption("Blue marks the player. Grey lines show positional peers.")
+                st.caption("Blue • Player     ·     Shaded band • Middle half of positional peers     ·     Dotted line • Median")
             else:
                 st.markdown("<div class='profile-empty'>Not enough evidence for a positional fingerprint yet.</div>", unsafe_allow_html=True)
         with st.container(border=True, key="mobility_panel"):
@@ -2124,7 +2142,7 @@ def render_player_canvas(canonical_id: str) -> None:
                         chart.update_xaxes(automargin=True, tickangle=-32)
                     draw_chart(chart, width="stretch", config={"displayModeBar": False}, key=f"canvas_{name}_{canonical_id}")
                     if name == "Role pathways":
-                        st.caption("IN = with the ball · OUT = without the ball. Darker cells show higher indices. Blank cells have no shared measure.")
+                        st.caption("IN · With the ball    /    OUT · Without the ball    /    Darker cells indicate stronger fit.")
                     elif name == "Peer context":
                         st.caption("Blue marks the player. Grey dots show positional peers.")
                 else:
@@ -2511,7 +2529,12 @@ selected_position="All positions"
 selected_role_filter=""
 usage = usage_events.configure(st)
 usage_events.record(st, usage, "page_viewed", page=page)
-if page not in ("Academy Directory", "Scout Assistant"):
+if page == "Player Profile":
+    with st.container(key="player_controls"):
+        filter_slot,picker_slot=st.columns([1,5],vertical_alignment="center",gap="small")
+        with filter_slot:
+            selected_position,selected_role_filter=render_global_filters()
+elif page not in ("Academy Directory", "Scout Assistant"):
     selected_position,selected_role_filter=render_global_filters()
 
 
@@ -3145,9 +3168,8 @@ elif page == "Player Profile":
     current_player = st.session_state.selected_player if st.session_state.selected_player in player_ids else player_ids[0]
     if st.session_state.get("profile_picker") not in player_ids:
         st.session_state["profile_picker"] = current_player
-    canonical_id = st.selectbox(
-        "Select player",
-        player_ids,
+    canonical_id = picker_slot.selectbox(
+        "Select player", player_ids, label_visibility="collapsed",
         key="profile_picker",
         format_func=lambda value: labels.get(value, value),
     )
@@ -3167,7 +3189,30 @@ elif page == "Player Profile":
                           key=f'shortlist_{candidate.canonical_id}',on_click=set_nav,args=('Player Profile',label.club,candidate.canonical_id))
     player = PLAYERS[PLAYERS.canonical_id == canonical_id].iloc[0]
     profile_key = best_attribute_profile_key(canonical_id)
-    page_head("Player Profile", "A focused view of player identity, on-pitch profile, career and market history.")
+    st.markdown("""<style>
+    .st-key-detail_identity {background:white;border-radius:16px;border:1px solid #d9e4eb;padding:18px 20px 20px!important}
+    .st-key-detail_identity .profile-player-name {font-size:1.78rem;letter-spacing:-.035em;line-height:1.22}
+    .st-key-detail_identity .profile-academy {font-size:.96rem;color:#476479;margin-top:3px}
+    .st-key-detail_identity .profile-chip-row {margin-top:11px;gap:6px 12px;align-items:center}
+    .st-key-detail_identity .profile-chip:not(.position){background:transparent;color:#415c71;padding:0;min-height:18px;font-size:.88rem;font-weight:550}
+    .st-key-detail_identity .profile-chip.position {font-size:.84rem;border-radius:7px}
+    .st-key-detail_identity .role-identity-row{gap:8px 22px;margin-top:13px}
+    .st-key-detail_identity .role-identity-chip{display:grid;gap:2px;padding:0;border:0;background:transparent;color:#60788b;font-size:.8rem}
+    .st-key-detail_identity .role-identity-chip b{font-size:.91rem;color:#174666;font-weight:650}
+    .st-key-detail_identity .profile-photo-wide {width:100%;max-width:128px;height:auto;aspect-ratio:4/5;border-radius:12px;background:linear-gradient(145deg,#dcecf1,#e4eff8)}
+    .st-key-detail_identity .photo-initial{color:#3c657e;font-weight:650}
+    .st-key-detail_identity .stDownloadButton button{font-size:.83rem;border-color:#c7dce6}
+    .st-key-player_controls .stPopover button{width:100%}
+    .st-key-player_controls{margin-bottom:2px}
+    div[class*="st-key-player_tabs_"] [role=tablist]{gap:22px}
+    div[class*="st-key-player_tabs_"] [role=tab] p{font-size:.94rem;font-weight:600}
+    @media(max-width:720px){
+      .st-key-detail_identity{padding:12px}
+      .st-key-detail_identity .profile-photo-wide{max-width:78px}
+      .st-key-detail_identity .profile-player-name{font-size:1.36rem}
+      div[class*="st-key-player_tabs_"] [role=tablist]{gap:14px}
+    }
+    </style>""",unsafe_allow_html=True)
     current_club = safe(player.tm_current_club, safe(player.club))
     position = safe(player.position, "Position not recorded")
     nationality = safe(player.nationality, "Not recorded")
@@ -3191,13 +3236,13 @@ elif page == "Player Profile":
         latest_value = format_market_value(player.market_value)
 
     with st.container(border=True, key="detail_identity"):
-        portrait_column, identity_column = st.columns([.16, .84], gap="large")
+        portrait_column, identity_column, report_column = st.columns([.13,.65,.22],gap="medium")
         with portrait_column:
             st.markdown(photo_html(player, "profile-photo-wide"), unsafe_allow_html=True)
         with identity_column:
             st.markdown(
                 f"<div class='profile-player-name'>{esc(player.player_name)}</div>"
-                f"<div class='profile-academy'>{esc(player.club)} · {esc(safe(player.linked_teams, 'Academy squad'))}</div>",
+                f"<div class='profile-academy'>{esc(player.club)} · {esc(safe(player.linked_teams, 'Academy squad'))} · {esc(player.academy_category)}</div>",
                 unsafe_allow_html=True,
             )
             if safe(player.get('name_aliases'),''):
@@ -3213,7 +3258,8 @@ elif page == "Player Profile":
                 chips.append(("", f"Age {int(parsed_age)}"))
             if nationality != "Not recorded":
                 chips.append(("", nationality))
-            if current_club and current_club != safe(player.club, ""):
+            club_label = re.sub(r"\s+(?:U-?\d{2}|FC|AFC)$","",current_club,flags=re.I)
+            if current_club and club_label.casefold() != safe(player.club, "").casefold():
                 chips.append(("", f"Listed club · {current_club}"))
             if safe(player.foot, ""):
                 chips.append(("", f"{safe(player.foot).title()} foot"))
@@ -3249,7 +3295,8 @@ elif page == "Player Profile":
                     st.markdown(f"<div class='role-identity-row'>{''.join(role_tags)}</div>", unsafe_allow_html=True)
 
 
-            player_report_button(player, header_roles)
+            with report_column:
+                player_report_button(player, header_roles)
             if len(chips) == 1 and parsed_age is None and nationality == "Not recorded":
                 st.caption("Additional player details are not available yet.")
 
