@@ -188,19 +188,21 @@ def speed_reply(path, catalog, q, ar):
     return intro+"\n\n" + "  \n".join(names)+"\n\n"+note
 
 
-def respond(query, turns, path, catalog):
+def _respond(query, turns, path, catalog):
     import os
     from datetime import date
-    from scout_questions import gemini_key, offline, model_sql, execute, format_result
+    from scout_questions import gemini_key, offline, execute, format_result
     ar = bool(re.search("[ء-ي]",query))
     q = norm(query)
     speed = r"اسرع|سرع[هة]|fastest|speed|\bpace\b|sprint"
     if turns and re.fullmatch(r"(?:طب |طيب |what about )?(?:كات|cat) *[1-4]",q) and (
-        re.search(speed,norm(turns[-1][0])) or turns[-1][1][0].startswith(("أعلى مؤشر سرعة","Highest pace indicator"))):
+        turns[-1][1][0].startswith(("أعلى مؤشر سرعة","Highest pace indicator"))):
         q = "fastest "+q
     if re.search(speed,q):
-        return speed_reply(path,catalog,q,ar),None
-    if (re.search(r"(?:cat(?:egory)?|كات) *[34]",q) and
+        msg = speed_reply(path,catalog,q,ar)
+        if not msg.startswith(("حدّد", "Ask for")) and not re.search(r"مؤشر|ميتريك|metric|index|%|وزن|score|صمم|اعمل",query,re.I):
+            return msg,None
+    if not re.search("مؤشر|ميتريك|metric|index|%|وزن|score|صمم",query,re.I) and (re.search(r"(?:cat(?:egory)?|كات) *[34]",q) and
         re.search(r"(?:cat(?:egory)?|كات) *1",q) and re.search(r"vs|against|مقارنة|مقابل|peers",q)):
         players = pool(path.resolve(),(path.stat().st_mtime_ns,date.today()))
         opts = parse(query,players)
@@ -209,13 +211,19 @@ def respond(query, turns, path, catalog):
         if not rows:
             return ("مفيش عينة كافية." if ar else "Insufficient peers."),None
         return title+"\n\n"+"  \n".join(f"**{p.name}** · {p.club} · {w}/{n}" for _,p,w,n,*_ in rows[:opts['limit']]),None
-    sql = offline(q)
+    sql = None if re.search(r"مؤشر|صمم|ابتكر|وزن|%|٪|metric|index",query,re.I) else offline(q)
     if not sql:
         cloud = "gemini" if st.get_option("server.address")=="127.0.0.1" and gemini_key() else False
         if not cloud and not os.getenv("SCOUT_OLLAMA_MODEL"):
             raise ValueError
-        sql = model_sql(query,[t[0] for t in turns[-2:]],cloud)
+        from scout_metrics import analyse
+        reply,plan = analyse(query,turns,path,catalog,F,cloud,ar)
+        return (*reply,plan)
     return format_result(*execute(path,True,F,sql),ar)
+
+
+def respond(query, turns, path, catalog):
+    return _respond(query, turns, path, catalog)[:2]
 
 
 def render(path, catalog):
@@ -226,25 +234,31 @@ def render(path, catalog):
             st.markdown(message)
         if table is not None:
             st.dataframe(table,hide_index=True,width="stretch")
-    for question,result in turns:
+    for question,result,*_ in turns:
         with st.chat_message("user"):
             st.text(question)
         with st.chat_message("assistant"):
             show(result)
-    query = st.chat_input("Ask about any player, club or season…",max_chars=400)
+    query = st.chat_input("Ask about any player, club or season…",max_chars=1600)
     if not query or not query.strip():
         return
     query = query.strip()
     with st.chat_message("user"):
         st.text(query)
     with st.chat_message("assistant"):
+        plan = None
         try:
             with st.spinner("Checking the database…"):
-                result = respond(query,turns,path,catalog)
+                response = _respond(query,turns,path,catalog)
+                result = response[:2]
+                plan = response[2] if len(response)>2 else None
         except (ValueError,sqlite3.Error,KeyError,TypeError,IndexError,AttributeError):
             result = ("مش قادر أتحقق من الإجابة من البيانات المتاحة." if re.search("[ء-ي]",query) else "I couldn't verify this from the available data."),None
-        except OSError:
-            result = "Connection unavailable. Please try again.",None
+        except OSError as exc:
+            if getattr(exc,"code",0)==429:
+                result = "وصلنا لحد طلبات النموذج. البحث المحلي لسه متاح." if re.search("[ء-ي]",query) else "Model rate limit reached. Local searches still work.",None
+            else:
+                result = "Connection unavailable. Please try again.",None
         show(result)
-        turns.append((query,result))
+        turns.append((query,result,plan))
         del turns[:-30]
