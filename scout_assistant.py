@@ -151,37 +151,6 @@ def rank(players, opts, history=True):
                         [m for m in reversed(order) if edges[m]<0][:1]))
     return sorted(results,key=lambda r:(-r[0],r[1].name)),skipped
 
-def local_intent(question, model):
-    """Optional loopback model translates an unsupported phrasing into filters only."""
-    import json
-    import urllib.request
-    schema = {"type":"object","properties":{
-        "supported":{"type":"boolean"},
-        "role":{"enum":["",*ROLES]},
-        "cats":{"enum":[[3],[4],[3,4]]},
-        "metrics":{"type":"array","items":{"enum":list(METRICS)}},
-        "age":{"enum":[None,16,17,18]},
-        "limit":{"type":"integer","minimum":1,"maximum":20}},
-        "additionalProperties":False}
-    schema["required"] = list(schema["properties"])
-    body = dict(model=model,format=schema,stream=False,options={"temperature":0},
-                system="Translate Arabic or English scouting searches for Cat 3/4 candidates vs Cat 1. Default both, all roles, age null, limit 5, metrics empty. Reject unrelated, named players and unsupported constraints.",
-                prompt=question[:400])
-    req = urllib.request.Request("http://127.0.0.1:11434/api/generate",
-                                 json.dumps(body).encode(),{"Content-Type":"application/json"})
-    with urllib.request.urlopen(req,timeout=12) as response:
-        data = json.loads(json.load(response)["response"])
-    if not data.get("supported") or set(data)!=set(schema["required"]):
-        raise ValueError
-    for k in ("role","age","cats"):
-        if data[k] not in schema["properties"][k]["enum"]:
-            raise ValueError
-    if not 1<=data["limit"]<=20 or not set(data["metrics"])<=METRICS.keys():
-        raise ValueError
-    data.pop("supported")
-    return dict(data,keys=[])
-
-
 def render(path, navigate):
     import os
     from datetime import date
@@ -191,27 +160,46 @@ def render(path, navigate):
     for col,label in zip(st.columns(3),options):
         if col.button(label,width="stretch"):
             prompt = label
-    history = st.checkbox("Include historical records on both sides",value=True,key="assistant_history")
+    history = st.checkbox("Include historical records",value=True,key="assistant_history")
     state = st.session_state
-    question = st.chat_input("Ask in English or Arabic · أفضل ٥ أظهرة شمال من كات ٣",max_chars=400)
-    if question or prompt or "assistant_opts" not in state:
+    from scout_questions import offline, model_sql, answer
+    cloud = False
+    if os.getenv("SCOUT_OPENAI_MODEL") and os.getenv("OPENAI_API_KEY"):
+        cloud = st.checkbox("Use OpenAI for open questions · sends schema and up to three questions, no result rows")
+    model = cloud or bool(os.getenv("SCOUT_OLLAMA_MODEL"))
+    st.caption("Open questions enabled" if model else "Local search · role rankings, player count, top scorers and Cat 1 comparisons. Open-ended AI is offline.")
+    question = st.chat_input("Ask about the database · عايز أفضل لاعب وسط مدافع",max_chars=400)
+    if question or prompt or "assistant_query" not in state:
         query = question or prompt or options[0]
+        q = norm(query)
+        state.assistant_query = query
+        state.assistant_error = False
+        state.assistant_sql = None
+        previous = state.get("scout_questions",[])
         try:
-            try:
-                opts = parse(query,players,state.get("assistant_opts"))
-            except ValueError:
-                model = os.getenv("SCOUT_OLLAMA_MODEL")
-                if not model:
-                    raise
-                opts = local_intent(query,model)
-        except (ValueError,OSError,KeyError,TypeError):
+            sql = offline(q)
+            comparison = prompt or re.search(r"\b(vs|against|مقارنة|مقارنه|مقابل|peers)\b",q) or q in (
+                "نيثان ونسيم","ناثان ونسيم","nathan snowball nassim el gourja","cat 4 only","cat 3 only")
+            if not sql and model and not comparison:
+                sql = model_sql(query,previous,cloud)
+            if sql:
+                state.assistant_sql = sql
+            elif comparison or re.search(r"(cat|كات|نيثان|نسيم|nathan|nassim)",q) or (
+                    state.get("assistant_opts") and re.search(r"only|بس|فقط",q)):
+                if re.search(r"\b(كام|عدد|how many|count|transfers|انتقالات)\b",q):
+                    raise ValueError
+                state.assistant_opts = parse(query,players,state.get("assistant_opts"))
+            else:
+                raise ValueError
+            state.scout_questions = (previous+[query])[-2:]
+        except (ValueError,OSError,KeyError,TypeError,IndexError,AttributeError):
             state.assistant_error = True
-        else:
-            state.assistant_error = False
-            state.assistant_query = query
-            state.assistant_opts = opts
     if state.get("assistant_error"):
-        st.warning("Try a full player name or ‘Top 5 Cat 3 left backs by crossing’. Follow up with ‘Cat 4 only’ or ‘عمر ١٧ بس’.")
+        st.warning("مش قادر أجاوب على الصيغة دي بدقة. جرّب «أفضل لاعب وسط مدافع» أو «كام لاعب عندنا؟». الأسئلة المفتوحة محتاجة نموذج متصل.")
+        return
+    if state.get("assistant_sql"):
+        st.text(state.assistant_query)
+        answer(st,path,F,state.assistant_sql,history,bool(re.search("[ء-ي]",state.assistant_query)))
         return
     o = state.assistant_opts
     st.text(state.assistant_query)

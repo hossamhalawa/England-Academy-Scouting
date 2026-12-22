@@ -16,3 +16,22 @@ def test_scout_benchmark():
     follow = parse('Cat 4 only',players,opts)
     assert follow['cats']==[4] and follow['role']=='LB'
     assert parse('Top 5 Cat 3 & 4 by crossing',players)['metrics']==['Crossing']
+
+def test_database_questions():
+    import sqlite3
+    from scout_assistant import F, norm
+    from scout_questions import execute, offline
+    path = Path(__file__).resolve().parent / 'data/scouting.sqlite3'
+    sql = offline(norm("عايز افضل لاعب وسط مدافع ع مستوى قاعدة البيانات"))
+    for history in [False, True]:
+        columns, rows = execute(path, history, F, sql)
+        assert rows and rows[0][6]==1 and rows[0][-2]<=rows[0][-1]
+        assert history or not rows[0][5]
+    assert execute(path, True, F, offline(norm("كام لاعب عندنا؟")))[1][0][0]>0
+    assert execute(path, True, F, offline("top scorer"))[1]
+    for query in ["DROP TABLE players","SELECT * FROM sqlite_master","SELECT * FROM attributes"]:
+        try:
+            execute(path,True,F,query)
+        except (ValueError,sqlite3.DatabaseError):
+            continue
+        raise AssertionError(query)

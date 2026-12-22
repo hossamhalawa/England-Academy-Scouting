@@ -3370,7 +3370,7 @@ elif page == "Player Profile":
 
 elif page == "Scout Assistant":
     import scout_assistant
-    page_head("Scout Assistant", "Find Category 3 and 4 players who stand out against Category 1 peers.")
+    page_head("Scout Assistant", "Explore the player database or benchmark Category 3 and 4 against Category 1.")
     scout_assistant.render(DB_PATH, set_nav)
 
 elif page == "Compare Players":
