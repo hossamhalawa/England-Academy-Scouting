@@ -41,3 +41,21 @@ show('season',('',pd.DataFrame({'season':['24/25','25/26'],'goals':[3,5]})),{})
     assert not app.exception and not app.dataframe
     assert app.get("image") and app.get("plotly_chart")
     assert all("hidden formula" not in m.value for m in app.markdown)
+
+
+def test_arabic_dm_radar():
+    from scout_metrics import normalize_role_filter, role_shortlist
+    from scout_assistant import norm
+    from streamlit.testing.v1 import AppTest
+    query = "ابتكر مؤشر لاختيار أفضل 3 لاعبين وسط دفاعي في كات 3 واعرضهم على رادار."
+    assert normalize_role_filter("p.position = 'DM'") == "p.lane = 'DM'"
+    assert normalize_role_filter("position='Left-Back'") == "position='Left-Back'"
+    assert role_shortlist(norm(query), F)
+    assert not role_shortlist(norm(query+" تحت 18"), F)
+    app = AppTest.from_file(str(Path(__file__).with_name("app.py")),default_timeout=120)
+    app.session_state["nav"]="Scout Assistant"
+    app.run()
+    app.chat_input[0].set_value(query).run()
+    result = app.session_state["scout_chat"][-1][1][1]
+    assert not app.exception and not app.dataframe and len(app.get("image")) == 1
+    assert result.player_name.nunique()==3

@@ -222,7 +222,8 @@ def _respond(query, turns, path, catalog):
     sql = None if re.search(r"مؤشر|صمم|ابتكر|وزن|%|٪|metric|index",query,re.I) else offline(q)
     if not sql:
         cloud = "gemini" if st.get_option("server.address")=="127.0.0.1" and gemini_key() else False
-        if not cloud and not os.getenv("SCOUT_OLLAMA_MODEL"):
+        from scout_metrics import role_shortlist
+        if not cloud and not os.getenv("SCOUT_OLLAMA_MODEL") and not role_shortlist(q,F):
             raise ValueError
         from scout_metrics import analyse
         reply,plan = analyse(query,turns,path,catalog,F,cloud,ar)
