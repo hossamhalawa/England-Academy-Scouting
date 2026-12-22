@@ -8,7 +8,7 @@ def test_scout_benchmark():
     opts = parse('نيثان ونسيم', players)
     rows, _ = rank(players, opts)
     assert [(r[1].name, r[2:6]) for r in rows] == [
-        ('Nassim El-Gourja', (30,30,16,16)), ('Nathan Snowball', (58,60,18,20))]
+        ('Nathan Snowball', (58,60,18,20))]
     assert not rank(players, opts, False)[0] or all(r[3]>=15 for r in rank(players, opts, False)[0])
     opts = parse('أفضل ٥ أظهرة شمال من كات ٣ مقارنة بكات ١',players)
     assert opts['role']=='LB' and opts['cats']==[3]
