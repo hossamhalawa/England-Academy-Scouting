@@ -162,9 +162,12 @@ def render(path, navigate):
             prompt = label
     history = st.checkbox("Include historical records",value=True,key="assistant_history")
     state = st.session_state
-    from scout_questions import offline, model_sql, answer
+    from scout_questions import offline, model_sql, answer, gemini_key
     cloud = False
-    if os.getenv("SCOUT_OPENAI_MODEL") and os.getenv("OPENAI_API_KEY"):
+    if gemini_key() and st.get_option("server.address")=="127.0.0.1":
+        if st.checkbox("Gemini · sends schema and up to three questions, no result rows",value=True):
+            cloud = "gemini"
+    elif os.getenv("SCOUT_OPENAI_MODEL") and os.getenv("OPENAI_API_KEY"):
         cloud = st.checkbox("Use OpenAI for open questions · sends schema and up to three questions, no result rows")
     model = cloud or bool(os.getenv("SCOUT_OLLAMA_MODEL"))
     st.caption("Open questions enabled" if model else "Local search · role rankings, player count, top scorers and Cat 1 comparisons. Open-ended AI is offline.")
@@ -191,8 +194,12 @@ def render(path, navigate):
                 state.assistant_opts = parse(query,players,state.get("assistant_opts"))
             else:
                 raise ValueError
-            state.scout_questions = (previous+[query])[-2:]
-        except (ValueError,OSError,KeyError,TypeError,IndexError,AttributeError):
+            state.scout_questions = (previous+[query])[-2:] if question else []
+        except OSError as error:
+            state.assistant_error = True
+            st.warning(f"Model unavailable ({getattr(error, 'code', 'network')}). Local searches still work.")
+            return
+        except (ValueError,KeyError,TypeError,IndexError,AttributeError):
             state.assistant_error = True
     if state.get("assistant_error"):
         st.warning("مش قادر أجاوب على الصيغة دي بدقة. جرّب «أفضل لاعب وسط مدافع» أو «كام لاعب عندنا؟». الأسئلة المفتوحة محتاجة نموذج متصل.")
