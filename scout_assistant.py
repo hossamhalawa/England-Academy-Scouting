@@ -152,7 +152,7 @@ def rank(players, opts, history=True):
     return sorted(results,key=lambda r:(-r[0],r[1].name)),skipped
 
 
-def speed_reply(path, catalog, q, ar):
+def speed_reply(path, catalog, q, ar, visual=None):
     import pandas as pd
     if re.search(r"km|mph|كيلو|كم س|top speed|مسجل",q):
         return "مفيش قياسات سرعة فعلية متاحة." if ar else "No measured sprint speeds are available."
@@ -176,6 +176,10 @@ def speed_reply(path, catalog, q, ar):
     if valid.empty:
         return "مفيش بيانات سرعة كافية." if ar else "No comparable pace data."
     winners = valid[valid.normalized_score.eq(valid.normalized_score.max())]
+    if visual is not None:
+        top=valid.nlargest(max(5,len(winners)),"normalized_score").copy()
+        top["historical"]=top.source_scope.str.contains("historical",case=False,na=False)
+        visual.append(top.rename(columns={"normalized_score":"skill_Pace"}))
     names = []
     for p in winners.itertuples():
         old = "historical" in str(p.source_scope).lower()
@@ -190,6 +194,7 @@ def speed_reply(path, catalog, q, ar):
 
 def _respond(query, turns, path, catalog):
     import os
+    import pandas as pd
     from datetime import date
     from scout_questions import gemini_key, offline, execute, format_result
     ar = bool(re.search("[ء-ي]",query))
@@ -199,9 +204,10 @@ def _respond(query, turns, path, catalog):
         turns[-1][1][0].startswith(("أعلى مؤشر سرعة","Highest pace indicator"))):
         q = "fastest "+q
     if re.search(speed,q):
-        msg = speed_reply(path,catalog,q,ar)
+        visual=[]
+        msg = speed_reply(path,catalog,q,ar,visual)
         if not msg.startswith(("حدّد", "Ask for")) and not re.search(r"مؤشر|ميتريك|metric|index|%|وزن|score|صمم|اعمل",query,re.I):
-            return msg,None
+            return (msg,visual[0],dict(title=msg.splitlines()[0])) if visual else (msg,None)
     if not re.search("مؤشر|ميتريك|metric|index|%|وزن|score|صمم",query,re.I) and (re.search(r"(?:cat(?:egory)?|كات) *[34]",q) and
         re.search(r"(?:cat(?:egory)?|كات) *1",q) and re.search(r"vs|against|مقارنة|مقابل|peers",q)):
         players = pool(path.resolve(),(path.stat().st_mtime_ns,date.today()))
@@ -210,7 +216,9 @@ def _respond(query, turns, path, catalog):
         title = "عدد أقران نفس المركز في الفئة الأولى اللي تفوّق عليهم اللاعب، سن 16–18" if ar else "Cat 1 peers outperformed in the same role, ages 16–18"
         if not rows:
             return ("مفيش عينة كافية." if ar else "Insufficient peers."),None
-        return title+"\n\n"+"  \n".join(f"**{p.name}** · {p.club} · {w}/{n}" for _,p,w,n,*_ in rows[:opts['limit']]),None
+        chart=pd.DataFrame([dict(player_name=p.name,club=p.club,historical=p.historical,
+                                  skill_Peers=share*100) for share,p,*_ in rows[:opts["limit"]]])
+        return "",chart,dict(title="مقارنة بأقران الفئة الأولى" if ar else "Category 1 benchmark")
     sql = None if re.search(r"مؤشر|صمم|ابتكر|وزن|%|٪|metric|index",query,re.I) else offline(q)
     if not sql:
         cloud = "gemini" if st.get_option("server.address")=="127.0.0.1" and gemini_key() else False
@@ -219,7 +227,15 @@ def _respond(query, turns, path, catalog):
         from scout_metrics import analyse
         reply,plan = analyse(query,turns,path,catalog,F,cloud,ar)
         return (*reply,plan)
-    return format_result(*execute(path,True,F,sql),ar)
+    cols,rows=execute(path,True,F,sql)
+    if not rows:
+        return format_result(cols,rows,ar)
+    df=pd.DataFrame(rows,columns=cols)
+    if "role_rank" in df:
+        from scout_metrics import attach_skills
+        lane=primary_lane(df.iloc[0].position)
+        df=attach_skills(df,catalog(),F[lane].split("|"))
+    return "",df,dict(title="")
 
 
 def respond(query, turns, path, catalog):
@@ -227,18 +243,13 @@ def respond(query, turns, path, catalog):
 
 
 def render(path, catalog):
+    from scout_visuals import show
     turns = st.session_state.setdefault("scout_chat",[])
-    def show(result):
-        message,table = result
-        if message:
-            st.markdown(message)
-        if table is not None:
-            st.dataframe(table,hide_index=True,width="stretch")
-    for question,result,*_ in turns:
+    for i,(question,result,*extra) in enumerate(turns):
         with st.chat_message("user"):
             st.text(question)
         with st.chat_message("assistant"):
-            show(result)
+            show(question,result,dict((extra[0] if extra else None) or {},turn=i))
     query = st.chat_input("Ask about any player, club or season…",max_chars=1600)
     if not query or not query.strip():
         return
@@ -259,6 +270,6 @@ def render(path, catalog):
                 result = "وصلنا لحد طلبات النموذج. البحث المحلي لسه متاح." if re.search("[ء-ي]",query) else "Model rate limit reached. Local searches still work.",None
             else:
                 result = "Connection unavailable. Please try again.",None
-        show(result)
+        show(query,result,dict(plan or {},turn=len(turns)))
         turns.append((query,result,plan))
         del turns[:-30]

@@ -27,3 +27,17 @@ def test_custom_metrics():
     with patch('scout_metrics.model_sql',return_value='{"clarification":"No xG available"}'):
         result,plan = analyse('xG?',[],path,lambda:frame,F,'gemini',False)
         assert plan is None and result==('No xG available',None)
+
+
+def test_visuals():
+    from streamlit.testing.v1 import AppTest
+    app = AppTest.from_string("""
+from scout_visuals import show
+import pandas as pd
+df=pd.DataFrame([dict(player_name='Test',skill_Pace=79,skill_Passing=67,skill_Finishing=60)])
+show('رادار',('hidden formula',df),{})
+show('season',('',pd.DataFrame({'season':['24/25','25/26'],'goals':[3,5]})),{})
+""",default_timeout=40).run()
+    assert not app.exception and not app.dataframe
+    assert app.get("image") and app.get("plotly_chart")
+    assert all("hidden formula" not in m.value for m in app.markdown)

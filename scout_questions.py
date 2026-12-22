@@ -99,7 +99,7 @@ def offline(q):
         if rest.strip() and not rest.strip().isdigit():
             return
         n = min(50,max(1,int(rest.strip() or 1)))
-        return f"""SELECT player_name,club,academy_category,age,position,historical,role_rank,
+        return f"""SELECT player_name,club,academy_category,age,position,historical,role_rank,canonical_id,
         (SELECT count(role_rank) FROM players WHERE lane='{lane}') AS eligible,
         (SELECT count(*) FROM players WHERE lane='{lane}') AS total_in_role
         FROM players WHERE lane='{lane}' AND role_rank<={n} ORDER BY role_rank,player_name"""

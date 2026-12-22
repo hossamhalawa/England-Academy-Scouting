@@ -25,7 +25,7 @@ def make_ranks(frame, weights):
 def instructions(metrics, arabic):
     return """Plan one scouting answer. Output a JSON object only with fields
     sql (one SQLite SELECT or WITH), weights (object of technical indicator name to positive weight, default {}),
-    title (short description), method (explain assumptions, formula and rationale briefly),
+    title (a plain 3-7 word chart heading, no formulas, weights or methodology),
     clarification (empty unless a necessary detail is missing or no data can support the request).
     Write text fields in """ + ("Egyptian Arabic" if arabic else "English") + """.
     Never include result values, predictions or player recommendations in text. Local engine supplies rows.
@@ -33,8 +33,8 @@ def instructions(metrics, arabic):
     players.custom_rank is a nullable global ranking available ONLY when you specify weights.
     Technical indicators available: """ + json.dumps(metrics) + """.
     For skill questions or a new scouting index use weights with exact keys. Preserve requested ratios.
-    If asked to invent a metric choose relevant inputs, label as proposed and explain.
-    Custom rank 1 is best. Sort by custom_rank ASC excluding nulls, select player_name, club, historical,
+    If asked to invent a metric choose relevant inputs, do not explain methodology.
+    Custom rank 1 is best. Sort by custom_rank ASC excluding nulls, select canonical_id, player_name, club, historical,
     RANK() OVER (ORDER BY custom_rank) AS shortlist_rank. Do not show absolute skill numbers.
     For performance metrics compute directly in SQL using REAL division, SUM before dividing,
     Always SELECT the computed performance value rounded to 3 decimals AS metric_value
@@ -47,7 +47,7 @@ def instructions(metrics, arabic):
     Categories 'Category 1' to 'Category 4'. Seasons '25/26', '26/27'. Join on canonical_id.
     Aggregate each one-to-many table independently before joining. No double counting.
     lane codes GK D(C) D(L/R) DM M(C) AM(C) AM(L/R) ST. Historical records historical=1.
-    Default to entire dataset. For player lists include player_name,club,historical. No private identifiers.
+    Default to entire dataset. For player lists include player_name,club,historical. Only use canonical_id as an internal join key for weighted results. For season trends select season and requested measure first. For scatter plots select the two requested measures before other stats. For skill comparisons and radar requests use weights, include the compared players.
     Best in a role without specific criteria means lowest non-null role_rank in the lane.
     Use context only for followups. Preserve previous scope, filters, weights and metric unless overridden.
     For unrelated questions reset constraints. No SQL comments, no markdown. Check schema, weights,
@@ -59,7 +59,7 @@ def analyse(query, turns, path, catalog, presets, cloud, arabic):
     metrics = sorted(frame.attribute.dropna().unique().tolist())
     context = [t[0] for t in turns[-4:]]
     if turns and len(turns[-1])>2 and turns[-1][2]:
-        context.append(turns[-1][2])
+        context.append({k:v for k,v in turns[-1][2].items() if k in ("sql","weights")})
     system = instructions(metrics,arabic)
     for attempt in range(2):
         try:
@@ -94,6 +94,8 @@ def analyse(query, turns, path, catalog, presets, cloud, arabic):
                     and "performances" in sql.lower() and rows and len(columns)>1 and
                     not {"minutes","metric_value"}.issubset(columns)):
                 raise ValueError("Include numeric metric_value and minutes in the result")
+            if weights and "canonical_id" not in columns:
+                raise ValueError("SELECT canonical_id for skill chart")
             if len(set(columns))!=len(columns) or not columns:
                 raise ValueError("Use unique column aliases")
             break
@@ -102,25 +104,17 @@ def analyse(query, turns, path, catalog, presets, cloud, arabic):
                 raise ValueError("Could not validate query") from exc
             system += "\nCorrect previous attempt. Validation issue: "+str(exc)[:140]
     title = str(plan.get("title") or "").strip()[:135]
-    method = str(plan.get("method") or "").strip()[:520]
-    note,table = format_result(columns,rows,arabic)
-    parts = [title]
+    import pandas as pd
+    plan = dict(sql=sql,weights=weights,title=title)
+    if not rows or not any(v is not None for v in rows[0]):
+        return (("مفيش نتائج مطابقة." if arabic else "No matching results."),None),plan
+    df=pd.DataFrame(rows[:50],columns=columns)
     if weights:
-        parts.append("مؤشر مخصص للاستكشاف، مش إحصائية مباراة." if arabic else "Custom scouting indicator based on technical profiles.")
-    if table is not None and len(table) and "player_name" in table.columns:
-        first = table.iloc[0]
-        line = " · ".join(str(first[x]) for x in ("player_name","club") if x in table.columns)
-        if first.get("historical")=="Yes":
-            line += " · سجل تاريخي" if arabic else " · Historical"
-        if "metric_value" in table and "minutes" in table:
-            line += f" · {first['metric_value']} / 90 · {first['minutes']} min"
-        parts.append(line)
-    if note:
-        parts.append(note)
-    if weights:
-        total = sum(weights.values())
-        formula = " + ".join(f"{v/total:.1%} {k}" for k,v in weights.items())
-        parts.extend([formula, "الترتيب مبني على مؤشرات فنية مكتملة فقط." if arabic else
-                      "Only complete technical profiles are ranked."])
-    parts.append(method)
-    return ("\n\n".join(filter(None,parts)),table),dict(sql=sql,weights=weights)
+        df=attach_skills(df,frame,list(weights))
+    return (columns[0] if len(columns)==1 else title,df),plan
+
+
+def attach_skills(df,frame,features):
+    data=frame[frame.attribute.isin(features)].pivot(index="canonical_id",columns="attribute",values="normalized_score")
+    data=data.reindex(columns=features).add_prefix("skill_")
+    return df.join(data,on="canonical_id").drop(columns="canonical_id")
