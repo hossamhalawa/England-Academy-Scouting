@@ -2481,7 +2481,7 @@ st.markdown("""<style>
 @media(max-width:700px){.readout{font-size:.81rem;gap:.28rem .7rem}}
 </style>""",unsafe_allow_html=True)
 with st.container(key="app_top_nav"):
-    nav_cols = st.columns([2.25, 1.12, .86, .72, .92])
+    nav_cols = st.columns([1.8, 1.12, .86, .72, 1.04, 1.02])
     with nav_cols[0]:
         st.markdown("<div class='app-brand'>England Academy Scouting</div>", unsafe_allow_html=True)
     with nav_cols[1]:
@@ -2502,11 +2502,16 @@ with st.container(key="app_top_nav"):
                   on_click=set_nav, args=("Compare Players", None, None))
 
 
+    with nav_cols[5]:
+        st.button("Scout Assistant", key="app_nav_assistant", width="stretch",
+                  type="primary" if page == "Scout Assistant" else "secondary",
+                  on_click=set_nav, args=("Scout Assistant", None, None))
+
 selected_position="All positions"
 selected_role_filter=""
 usage = usage_events.configure(st)
 usage_events.record(st, usage, "page_viewed", page=page)
-if page != "Academy Directory":
+if page not in ("Academy Directory", "Scout Assistant"):
     selected_position,selected_role_filter=render_global_filters()
 
 
@@ -3362,6 +3367,11 @@ elif page == "Player Profile":
                             st.markdown(f"**{esc(safe(injury.injury, 'Injury not specified'))}** · {esc(safe(injury.season))}")
                             st.caption(f"{safe(injury.from_date, 'Start not recorded')} → {safe(injury.until_date, 'End not recorded')} · {safe(injury.days_out, 'Duration not recorded')} · {safe(injury.games_missed, 'Games missed not recorded')} games missed")
 
+
+elif page == "Scout Assistant":
+    import scout_assistant
+    page_head("Scout Assistant", "Find Category 3 and 4 players who stand out against Category 1 peers.")
+    scout_assistant.render(DB_PATH, set_nav)
 
 elif page == "Compare Players":
     page_head("Compare Players", "Compare player profiles in the context of a role and phase of play.")
