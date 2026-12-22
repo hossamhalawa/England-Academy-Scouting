@@ -151,87 +151,100 @@ def rank(players, opts, history=True):
                         [m for m in reversed(order) if edges[m]<0][:1]))
     return sorted(results,key=lambda r:(-r[0],r[1].name)),skipped
 
-def render(path, navigate):
+
+def speed_reply(path, catalog, q, ar):
+    import pandas as pd
+    if re.search(r"km|mph|كيلو|كم س|top speed|مسجل",q):
+        return "مفيش قياسات سرعة فعلية متاحة." if ar else "No measured sprint speeds are available."
+    cats = re.findall(r"(?:كات(?:يجوري)?|الفئة|فئة|cat(?:egory)?)\s*([1-4])\b",q)
+    if not cats:
+        for i,word in enumerate(("الاولي|الاولى","الثانية|التانية","الثالثة|التالتة","الرابعة"),1):
+            if re.search(word,q):
+                cats.append(str(i))
+                q = re.sub("الفئة (?:"+word+")","كات "+str(i),q)
+    rest = re.sub(r"(?:كات(?:يجوري)?|الفئة|فئة|cat(?:egory)?)\s*[1-4]\b"," ",q)
+    rest = re.sub(r"\b(?:مين|هو|اسرع|بالسرعة|سرعة|السرعة|لاعب|لاعيب|لعيب|لاعبين|في|ف|من|علي|مستوي|البيانات|قاعدة|الداتا|كلها|who|is|the|fastest|players?|in|pace|with|highest|best|database|top|ع|عندنا|عنده|اعلى|اعلي|and|what|about|طب|طيب|و|بس|only)\b"," ",rest)
+    if rest.strip() or len(cats)>1:
+        return "حدّد فئة واحدة أو اسأل عن أسرع لاعب في القاعدة كلها." if ar else "Ask for the fastest player overall or in one category."
+    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True)) as db:
+        players = pd.read_sql_query("SELECT canonical_id,player_name,club,academy_category,source_scope FROM visible_players",db)
+    if cats:
+        players = players[players.academy_category.eq("Category "+cats[0])]
+    frame = catalog()
+    pace = frame.loc[frame.attribute.eq("Pace"),["canonical_id","normalized_score"]].dropna()
+    valid = players.merge(pace.drop_duplicates("canonical_id"),on="canonical_id")
+    if valid.empty:
+        return "مفيش بيانات سرعة كافية." if ar else "No comparable pace data."
+    winners = valid[valid.normalized_score.eq(valid.normalized_score.max())]
+    names = []
+    for p in winners.itertuples():
+        old = "historical" in str(p.source_scope).lower()
+        label = (" (سجل تاريخي)" if ar else " (historical)") if old else ""
+        names.append(f"**{p.player_name}** · {p.club}{label}")
+    scope = "Cat "+cats[0] if cats else ("كل الفئات" if ar else "all categories")
+    intro = f"أعلى مؤشر سرعة في {scope}" if ar else f"Highest pace indicator in {scope}"
+    note = (f"بيانات السرعة متاحة لـ {len(valid)} من أصل {len(players)}. ده مؤشر للمقارنة، مش سرعة مقاسة بالكيلومتر في الساعة."
+            if ar else f"Pace is available for {len(valid)} of {len(players)}. This is a rating, not measured sprint speed.")
+    return intro+"\n\n" + "  \n".join(names)+"\n\n"+note
+
+
+def respond(query, turns, path, catalog):
     import os
     from datetime import date
-    players = pool(path.resolve(),(path.stat().st_mtime_ns,date.today()))
-    options = ["Top 5 Cat 3 & 4 vs Cat 1","Nathan Snowball & Nassim El-Gourja","Top 5 Cat 4 vs Cat 1"]
-    prompt = None
-    for col,label in zip(st.columns(3),options):
-        if col.button(label,width="stretch"):
-            prompt = label
-    history = st.checkbox("Include historical records",value=True,key="assistant_history")
-    state = st.session_state
-    from scout_questions import offline, model_sql, answer, gemini_key
-    cloud = False
-    if gemini_key() and st.get_option("server.address")=="127.0.0.1":
-        if st.checkbox("Gemini · sends schema and up to three questions, no result rows",value=True):
-            cloud = "gemini"
-    elif os.getenv("SCOUT_OPENAI_MODEL") and os.getenv("OPENAI_API_KEY"):
-        cloud = st.checkbox("Use OpenAI for open questions · sends schema and up to three questions, no result rows")
-    model = cloud or bool(os.getenv("SCOUT_OLLAMA_MODEL"))
-    st.caption("Open questions enabled" if model else "Local search · role rankings, player count, top scorers and Cat 1 comparisons. Open-ended AI is offline.")
-    question = st.chat_input("Ask about the database · عايز أفضل لاعب وسط مدافع",max_chars=400)
-    if question or prompt or "assistant_query" not in state:
-        query = question or prompt or options[0]
-        q = norm(query)
-        state.assistant_query = query
-        state.assistant_error = False
-        state.assistant_sql = None
-        previous = state.get("scout_questions",[])
+    from scout_questions import gemini_key, offline, model_sql, execute, format_result
+    ar = bool(re.search("[ء-ي]",query))
+    q = norm(query)
+    speed = r"اسرع|سرع[هة]|fastest|speed|\bpace\b|sprint"
+    if turns and re.fullmatch(r"(?:طب |طيب |what about )?(?:كات|cat) *[1-4]",q) and (
+        re.search(speed,norm(turns[-1][0])) or turns[-1][1][0].startswith(("أعلى مؤشر سرعة","Highest pace indicator"))):
+        q = "fastest "+q
+    if re.search(speed,q):
+        return speed_reply(path,catalog,q,ar),None
+    if (re.search(r"(?:cat(?:egory)?|كات) *[34]",q) and
+        re.search(r"(?:cat(?:egory)?|كات) *1",q) and re.search(r"vs|against|مقارنة|مقابل|peers",q)):
+        players = pool(path.resolve(),(path.stat().st_mtime_ns,date.today()))
+        opts = parse(query,players)
+        rows,_ = rank(players,opts)
+        title = "عدد أقران نفس المركز في الفئة الأولى اللي تفوّق عليهم اللاعب، سن 16–18" if ar else "Cat 1 peers outperformed in the same role, ages 16–18"
+        if not rows:
+            return ("مفيش عينة كافية." if ar else "Insufficient peers."),None
+        return title+"\n\n"+"  \n".join(f"**{p.name}** · {p.club} · {w}/{n}" for _,p,w,n,*_ in rows[:opts['limit']]),None
+    sql = offline(q)
+    if not sql:
+        cloud = "gemini" if st.get_option("server.address")=="127.0.0.1" and gemini_key() else False
+        if not cloud and not os.getenv("SCOUT_OLLAMA_MODEL"):
+            raise ValueError
+        sql = model_sql(query,[t[0] for t in turns[-2:]],cloud)
+    return format_result(*execute(path,True,F,sql),ar)
+
+
+def render(path, catalog):
+    turns = st.session_state.setdefault("scout_chat",[])
+    def show(result):
+        message,table = result
+        if message:
+            st.markdown(message)
+        if table is not None:
+            st.dataframe(table,hide_index=True,width="stretch")
+    for question,result in turns:
+        with st.chat_message("user"):
+            st.text(question)
+        with st.chat_message("assistant"):
+            show(result)
+    query = st.chat_input("Ask about any player, club or season…",max_chars=400)
+    if not query or not query.strip():
+        return
+    query = query.strip()
+    with st.chat_message("user"):
+        st.text(query)
+    with st.chat_message("assistant"):
         try:
-            sql = offline(q)
-            comparison = prompt or re.search(r"\b(vs|against|مقارنة|مقارنه|مقابل|peers)\b",q) or q in (
-                "نيثان ونسيم","ناثان ونسيم","nathan snowball nassim el gourja","cat 4 only","cat 3 only")
-            if not sql and model and not comparison:
-                sql = model_sql(query,previous,cloud)
-            if sql:
-                state.assistant_sql = sql
-            elif comparison or re.search(r"(cat|كات|نيثان|نسيم|nathan|nassim)",q) or (
-                    state.get("assistant_opts") and re.search(r"only|بس|فقط",q)):
-                if re.search(r"\b(كام|عدد|how many|count|transfers|انتقالات)\b",q):
-                    raise ValueError
-                state.assistant_opts = parse(query,players,state.get("assistant_opts"))
-            else:
-                raise ValueError
-            state.scout_questions = (previous+[query])[-2:] if question else []
-        except OSError as error:
-            state.assistant_error = True
-            st.warning(f"Model unavailable ({getattr(error, 'code', 'network')}). Local searches still work.")
-            return
-        except (ValueError,KeyError,TypeError,IndexError,AttributeError):
-            state.assistant_error = True
-    if state.get("assistant_error"):
-        st.warning("مش قادر أجاوب على الصيغة دي بدقة. جرّب «أفضل لاعب وسط مدافع» أو «كام لاعب عندنا؟». الأسئلة المفتوحة محتاجة نموذج متصل.")
-        return
-    if state.get("assistant_sql"):
-        st.text(state.assistant_query)
-        answer(st,path,F,state.assistant_sql,history,bool(re.search("[ء-ي]",state.assistant_query)))
-        return
-    o = state.assistant_opts
-    st.text(state.assistant_query)
-    results, skipped = rank(players,o,history)
-    scope = "Cat " + " + ".join(map(str,o["cats"]))
-    basis = " + ".join(o["metrics"]) or "Six equal-weight indicators per role"
-    st.caption(f"{scope} · {o['role'] or 'All roles'} · Age {o['age'] or '16–18'} · {basis} · {len(results)} eligible · {skipped} insufficient data or peers")
-    st.markdown("**Share of Cat 1 peers outperformed** · Same role group, ages 16–18. Ties excluded from wins.")
-    with st.expander("How to read this shortlist"):
-        st.write("A screening signal for video review. Each player needs complete indicators and at least 15 eligible Cat 1 peers. Age filters narrow candidates only. Historical records may reflect previous squads. Strengths and gaps compare with the group median.")
-        for lane in sorted({r[1].lane for r in results[:o['limit']]}):
-            st.caption(lane+" · "+", ".join(o["metrics"] or F[lane].split("|")))
-    if not results:
-        st.info("No player matches these filters. Try another position or age." if not skipped else
-                "Matching players lack complete data or 15 eligible Cat 1 peers. Try another role or include historical records.")
-    for share,p,w,n,ew,en,high,low in results[:o["limit"]]:
-        with st.container(border=True):
-            left,right = st.columns([3,1])
-            left.markdown(f"**{p.name}** · {p.club}")
-            left.caption(f"Cat {p.cat} · {p.age} · {p.position}" + (" · Historical" if p.historical else ""))
-            right.button("Player profile",key="scout_"+p.key,on_click=navigate,
-                         args=("Player Profile",p.club,p.key),width="stretch")
-            st.progress(share,text=f"{w} of {n} Cat 1 peers · {share:.1%} · {p.lane}")
-            if high or low:
-                st.write("   ·   ".join(s for s in [
-                    "Above median — "+", ".join(high) if high else "",
-                    "Review — "+low[0] if low else ""] if s))
-            st.caption("Same age & exact position · "+(f"{ew} of {en}" if en>=15 else f"Only {en} peers — insufficient sample"))
+            with st.spinner("Checking the database…"):
+                result = respond(query,turns,path,catalog)
+        except (ValueError,sqlite3.Error,KeyError,TypeError,IndexError,AttributeError):
+            result = ("مش قادر أتحقق من الإجابة من البيانات المتاحة." if re.search("[ء-ي]",query) else "I couldn't verify this from the available data."),None
+        except OSError:
+            result = "Connection unavailable. Please try again.",None
+        show(result)
+        turns.append((query,result))
+        del turns[:-30]

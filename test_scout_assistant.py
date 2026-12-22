@@ -35,3 +35,20 @@ def test_database_questions():
         except (ValueError,sqlite3.DatabaseError):
             continue
         raise AssertionError(query)
+
+
+def test_chat_speed_and_roster():
+    from streamlit.testing.v1 import AppTest
+    app = AppTest.from_file(str(Path(__file__).with_name("app.py")), default_timeout=100)
+    app.session_state["nav"] = "Scout Assistant"
+    app.run()
+    assert not app.exception and not app.chat_message and len(app.chat_input)==1
+    for question,expected in [("مين اسرع لاعب ف كات ٣","Ayden Thorpe"),
+                              ("طب كات 4","Cat 4"),
+                              ("مين أسرع لاعب؟","كل الفئات"),
+                              ("top speed in km/h","No measured sprint speeds")]:
+        app.chat_input[0].set_value(question).run()
+        assert not app.exception
+        reply = app.session_state["scout_chat"][-1][1][0]
+        assert expected in reply and "Sean Hall" not in reply
+    assert len(app.chat_message)==8
