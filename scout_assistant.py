@@ -221,7 +221,10 @@ def _respond(query, turns, path, catalog):
         return "",chart,dict(title="مقارنة بأقران الفئة الأولى" if ar else "Category 1 benchmark")
     sql = None if re.search(r"مؤشر|صمم|ابتكر|وزن|%|٪|metric|index",query,re.I) else offline(q)
     if not sql:
-        cloud = "gemini" if st.get_option("server.address")=="127.0.0.1" and gemini_key() else False
+        # Hosted deployments must opt in with a server-side key.
+        hosted = bool(os.getenv("GEMINI_API_KEY"))
+        local = st.get_option("server.address")=="127.0.0.1"
+        cloud = "gemini" if (hosted or local) and gemini_key() else False
         from scout_metrics import role_shortlist
         if not cloud and not os.getenv("SCOUT_OLLAMA_MODEL") and not role_shortlist(q,F):
             raise ValueError
