@@ -105,11 +105,17 @@ def offline(q):
         (SELECT count(*) FROM players WHERE lane='{lane}') AS total_in_role
         FROM players WHERE lane='{lane}' AND role_rank<={n} ORDER BY role_rank,player_name"""
 
-@__import__("functools").lru_cache(maxsize=1)
 def gemini_key():
     import subprocess
     if os.getenv("GEMINI_API_KEY"):
         return os.getenv("GEMINI_API_KEY")
+    try:
+        import streamlit as st
+        configured = st.secrets.get("GEMINI_API_KEY")
+        if configured:
+            return str(configured).strip()
+    except (KeyError,FileNotFoundError):
+        pass
     if os.name!="nt":
         return ""
     result = subprocess.run(["pwsh.exe","-NoProfile","-NonInteractive","-Command",

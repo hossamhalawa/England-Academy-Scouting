@@ -199,6 +199,11 @@ def _respond(query, turns, path, catalog):
     from scout_questions import gemini_key, offline, execute, format_result
     ar = bool(re.search("[ء-ي]",query))
     q = norm(query)
+    if turns and re.fullmatch(r"(?:طب |طيب )?(?:الحاليين|حاليين|current)(?: بس| فقط| only)?",q):
+        from scout_metrics import skill_shortlist
+        if skill_shortlist(norm(turns[-1][0]),F):
+            query=turns[-1][0]+" "+("الحاليين بس" if ar else "current only")
+            q=norm(query)
     speed = r"اسرع|سرع[هة]|fastest|speed|\bpace\b|sprint"
     if turns and re.fullmatch(r"(?:طب |طيب |what about )?(?:كات|cat) *[1-4]",q) and (
         turns[-1][1][0].startswith(("أعلى مؤشر سرعة","Highest pace indicator"))):
@@ -219,15 +224,22 @@ def _respond(query, turns, path, catalog):
         chart=pd.DataFrame([dict(player_name=p.name,club=p.club,historical=p.historical,
                                   skill_Peers=share*100) for share,p,*_ in rows[:opts["limit"]]])
         return "",chart,dict(title="مقارنة بأقران الفئة الأولى" if ar else "Category 1 benchmark")
-    sql = None if re.search(r"مؤشر|صمم|ابتكر|وزن|%|٪|metric|index",query,re.I) else offline(q)
+    from scout_aggregate import aggregate
+    sql = None if re.search(r"مؤشر|صمم|ابتكر|وزن|%|٪|metric|index",query,re.I) else (aggregate(q) or offline(q))
     if not sql:
         # Hosted deployments must opt in with a server-side key.
         hosted = bool(os.getenv("GEMINI_API_KEY"))
+        if not hosted:
+            try:
+                hosted = bool(st.secrets.get("GEMINI_API_KEY"))
+            except (FileNotFoundError,KeyError):
+                pass
         local = st.get_option("server.address")=="127.0.0.1"
         cloud = "gemini" if (hosted or local) and gemini_key() else False
         from scout_metrics import role_shortlist
         if not cloud and not os.getenv("SCOUT_OLLAMA_MODEL") and not role_shortlist(q,F):
-            raise ValueError
+            return (("الأسئلة المفتوحة مش متصلة بالنموذج حاليًا. تقدر تسأل عن الترتيب أو إحصائيات الموسم." if ar else
+                    "Open questions are offline. Rankings and season totals are available."),None)
         from scout_metrics import analyse
         reply,plan = analyse(query,turns,path,catalog,F,cloud,ar)
         return (*reply,plan)
@@ -268,9 +280,11 @@ def render(path, catalog):
                 result = response[:2]
                 plan = response[2] if len(response)>2 else None
         except (ValueError,sqlite3.Error,KeyError,TypeError,IndexError,AttributeError):
-            result = ("مش قادر أتحقق من الإجابة من البيانات المتاحة." if re.search("[ء-ي]",query) else "I couldn't verify this from the available data."),None
+            result = ("تعذّر تنفيذ البحث بالشكل ده. جرّب تحدد المركز أو المقياس المطلوب." if re.search("[ء-ي]",query) else "I couldn't verify this from the available data."),None
         except OSError as exc:
-            if getattr(exc,"code",0)==429:
+            if getattr(exc,"code",0) in (400,401,403):
+                result = ("خدمة الأسئلة المفتوحة رفضت الطلب. راجع إعدادات الربط." if re.search("[ء-ي]",query) else "Model request rejected. Check the service configuration."),None
+            elif getattr(exc,"code",0)==429:
                 result = "وصلنا لحد طلبات النموذج. البحث المحلي لسه متاح." if re.search("[ء-ي]",query) else "Model rate limit reached. Local searches still work.",None
             else:
                 result = "Connection unavailable. Please try again.",None

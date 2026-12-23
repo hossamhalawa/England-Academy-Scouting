@@ -59,3 +59,34 @@ def test_arabic_dm_radar():
     result = app.session_state["scout_chat"][-1][1][1]
     assert not app.exception and not app.dataframe and len(app.get("image")) == 1
     assert result.player_name.nunique()==3
+
+
+def test_passing_from_back():
+    from scout_assistant import norm
+    from scout_metrics import role_shortlist
+    for prompt in ["عايز اقوى   3 لاعبين مدافعين في التمرير من الخلف ف كات 2","أفضل ٣ مدافعين في التمرير من الخلف في كات ٢","top 3 defenders passing from the back in cat 2"]:
+        plan=role_shortlist(norm(prompt),F)
+        assert "Category 2" in plan["sql"] and "D(C)" in plan["sql"]
+        assert "Passing" in plan["weights"] and plan["sql"].endswith("LIMIT 3")
+    assert role_shortlist(norm(prompt+" under 18"),F) is None
+    assert "historical=0" in role_shortlist(norm(prompt+" current only"),F)["sql"]
+
+
+def test_hosted_offline_chat():
+    import os
+    from unittest.mock import patch
+    from streamlit.testing.v1 import AppTest
+    app=AppTest.from_file(str(Path(__file__).with_name("app.py")),default_timeout=100)
+    app.session_state["nav"]="Scout Assistant"
+    with patch.dict(os.environ,{"GEMINI_API_KEY":"","SCOUT_OLLAMA_MODEL":""}), patch("streamlit.secrets",{}), patch("scout_questions.gemini_key",return_value=""):
+        app.run()
+        for q,n in [("عايز اقوى   3 لاعبين مدافعين في التمرير من الخلف ف كات 2",3),("طب الحاليين بس",3),("كم عدد اللاعبين في كل فئة أكاديمية؟",4),("أفضل ٣ هدافين في كات ٢ موسم 25/26",3),("اشرحلي عقد لاعب بالتفصيل",0)]:
+            app.chat_input[0].set_value(q).run()
+            assert not app.exception
+            msg,df=app.session_state["scout_chat"][-1][1]
+            if n:
+                assert df is not None and len(df)==n,(q,msg)
+                if "الحاليين" in q:
+                    assert not df.historical.any()
+            else:
+                assert "مش متصلة" in msg

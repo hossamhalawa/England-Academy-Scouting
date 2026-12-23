@@ -65,14 +65,83 @@ def normalize_role_filter(sql):
                   "lane",sql,flags=re.I)
 
 
+
+def skill_shortlist(q,presets):
+    """Resolve common role + skill searches without relying on a hosted model."""
+    q=re.sub(r"^(?:انا )?(?:عايز|عاوز|هات|طلعلي|رشحلي|show me|give me) ","",q)
+    current=r"\b(?:الحاليين|حاليين|القوائم الحالية|الحاليون|current players|current)(?: بس| فقط| only)?\b"
+    current_only=bool(re.search(current,q))
+    q=re.sub(current," ",q)
+    top=re.search(r"\b(?:اقوى|اقوي|افضل|احسن|امهر|top|best|strongest)\s*(\d{1,2})?\b",q)
+    if not top:
+        return None
+    limit=int(top[1] or 1)
+    if not 1<=limit<=50:
+        return None
+    q=q[:top.start()]+" "+q[top.end():]
+    category=re.search(r"\b(?:كات(?:يجوري)?|الفئ[هة]|cat(?:egory)?)\s*([1-4])\b",q)
+    if category:
+        q=q[:category.start()]+" "+q[category.end():]
+    roles=[
+        (r"قلوب (?:ال)?دفاع|قلب (?:ال)?دفاع|مدافعين مركزيين|centre backs?|center backs?|cbs?",["D(C)"]),
+        (r"اظهرة|اظهره|full backs?",["D(L/R)","WB(L/R)"]),
+        (r"مدافعين|مدافعون|مدافع|خط الدفاع|defenders?",["D(C)","D(L/R)","WB(L/R)","DEF"]),
+        (r"اجنحه|wingers?",["AM(L/R)","M(L/R)"]),
+    ]+[(pattern,[lane]) for lane,pattern in LANES.items()]
+    lanes=[]
+    for pattern,values in roles:
+        m=re.search(r"\b(?:ال)?(?:"+pattern+r")\b",q)
+        if m:
+            lanes=values
+            q=q[:m.start()]+" "+q[m.end():]
+            break
+    skills=[
+        (r"(?:تمرير|بناء اللعب|خروج بالكرة|خروج بالكورة|بناء الهجمة) من (?:ال)?خلف|بناء اللعب|passing from the back|playing out from the back|build up play|ball playing",
+         {"Passing":45,"Decisions":20,"Composure":15,"Vision":10,"First Touch":10}),
+        (r"تمرير|passing|passers?",{"Passing":1}),
+        (r"عرضيات|crossing",{"Crossing":1}),
+        (r"مراوغة|مراوغه|dribbling|dribblers?",{"Dribbling":1}),
+        (r"انهاء|finishing",{"Finishing":1}),
+        (r"سرعة|سرعه|pace|speed",{"Pace":1}),
+        (r"تمركز|positioning",{"Positioning":1}),
+        (r"افتكاك الكرة|افتكاك الكورة|tackling",{"Tackling":1}),
+        (r"رؤية|vision",{"Vision":1})]
+    weights={}
+    labels=[]
+    for pattern,values in skills:
+        m=re.search(r"\b(?:و)?(?:ال)?(?:"+pattern+r")\b",q)
+        if m:
+            labels.append(m.group().removeprefix("و"))
+            weights.update(values)
+            q=q[:m.start()]+" "+q[m.end():]
+    rest=re.sub(r"\b(?:لاعبين|لاعب|لاعيبة|لعيبة|لاعبون|في|ف|من|و|in|players?|at|for|and|by|the|على|علي|رادار|اعرضهم|واعرضهم|radar)\b"," ",q)
+    if rest.strip() or (not weights and len(lanes)!=1):
+        return None
+    if not weights:
+        if lanes[0] not in presets:
+            return None
+        weights=dict.fromkeys(presets[lanes[0]].split("|"),1)
+    filters=["custom_rank IS NOT NULL"]
+    if current_only:
+        filters.append("historical=0")
+        labels.append("Current records")
+    if lanes:
+        filters.append("lane IN ("+",".join(repr(x) for x in lanes)+")")
+    if category:
+        filters.append(f"academy_category='Category {category[1]}'")
+        labels.append("Cat "+category[1])
+    return dict(weights=weights,title=" · ".join(labels),
+                sql="SELECT canonical_id,player_name,club,historical FROM players WHERE "+
+                " AND ".join(filters)+f" ORDER BY custom_rank,player_name,canonical_id LIMIT {limit}")
+
 def role_shortlist(q,presets):
     """Fully specified, unqualified top-N role searches need no remote query."""
     match=re.fullmatch(r"(?:(?:ابتكر|اعمل|صمم) (?:لي )?مؤشر (?:لاختيار )?)?(?:افضل|احسن|top) (\d{1,2}) (?:لاعبين |لاعب )?(.+?) (?:في |ف |in )?(?:كات|الفئة|cat(?:egory)?) *([1-4])(?: واعرضهم (?:على|علي) رادار| رادار| radar)?",q)
     if not match or not 1<=int(match[1])<=50:
-        return None
+        return skill_shortlist(q,presets)
     lane=next((k for k,v in LANES.items() if re.fullmatch(v,match[2])),None)
     if lane not in presets:
-        return None
+        return skill_shortlist(q,presets)
     weights=dict.fromkeys(presets[lane].split("|"),1)
     if lane=="DM":
         weights={"Tackling":22,"Positioning":21,"Anticipation":18,
